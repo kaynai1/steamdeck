@@ -12,6 +12,17 @@ const logger = require('./logger');
 const emitter = new EventEmitter();
 
 /**
+ * 这些错误发生时请求可能已经被 Steam 处理，只是响应没回来：
+ * 不能直接重发 sellitem（可能重复上架），必须先核对挂单列表。
+ */
+const AMBIGUOUS_SELL_ERRORS = new Set([
+  'E_BRIDGE_TIMEOUT',
+  'E_BRIDGE_NET',
+  'E_BRIDGE',
+  'E_BAD_RESPONSE',
+]);
+
+/**
  * 上架模块核心约束（务必读）：
  *  1. POST /market/sellitem/ 的 price 单位是"分"，且是**卖家到手**金额，
  *     Steam 会在这个数上再加 5% + 10% 手续费（各自最低 ¥0.07）才是买家实付。
@@ -379,6 +390,31 @@ async function runQueue(payload) {
             fail++;
             emitProgress({ state: 'aborted', message: `登录失效，队列已中止：${err.message}` });
             throw err;
+          }
+          /**
+           * ★ 模糊失败：超时 / 通道断开时，无法确认 Steam 是否已经挂上了 ★
+           * 直接重发可能重复上架。正确顺序是：先同步挂单列表核对，
+           * 已经挂上就按成功处理；确认没挂上才允许再试一次。
+           */
+          if (AMBIGUOUS_SELL_ERRORS.has(err.code)) {
+            try {
+              emitProgress({ state: 'syncing', message: `确认「${row.name}」是否已挂上…` });
+              const synced = await syncListings(ctx, row.appId || null);
+              if (synced.map[String(row.assetId)]) {
+                done = true;
+                break;
+              }
+              if (attempt < 3) {
+                emitProgress({
+                  state: 'running',
+                  message: `确认未挂上，重试一次：${row.name}`,
+                });
+                await sleep(1500);
+                continue;
+              }
+            } catch {
+              /* 无法核对时宁可按失败处理，也不重发 */
+            }
           }
           if (err.retryable && attempt < 3) {
             const backoff = 8000 * attempt;
