@@ -190,7 +190,7 @@ async function runOnce(opts = {}) {
       let q = null;
       try {
         q = await withTimeout(
-          market.quoteOne(Number(l.appId) || 753, l.marketHashName),
+          market.quoteOne(Number(l.appId) || 753, l.marketHashName, { priority: 'background' }),
           15000,
           '查询市场最低价'
         );

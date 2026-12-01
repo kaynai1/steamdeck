@@ -243,7 +243,7 @@ async function runOnce(opts = {}) {
         let q = null;
         try {
           q = await withTimeout(
-            market.quoteOne(g.appId || appId, s.marketHashName, { force: true }),
+            market.quoteOne(g.appId || appId, s.marketHashName, { force: true, priority: 'background' }),
             15000,
             '查价'
           );

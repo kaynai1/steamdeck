@@ -5,6 +5,8 @@ const store = require('./store');
 const session = require('./session');
 const bridge = require('./steamBridge');
 const archive = require('./archive');
+const limiter = require('./net/limiter');
+const metrics = require('./net/metrics');
 
 const emitter = new EventEmitter();
 
@@ -32,6 +34,25 @@ function queueStats() {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/** 记录接口指标，不改变原有返回值/异常 */
+async function track(label, fn) {
+  const startedAt = Date.now();
+  try {
+    const result = await fn();
+    metrics.record(label, { ok: true, ms: Date.now() - startedAt });
+    return result;
+  } catch (err) {
+    metrics.record(label, {
+      ok: false,
+      code: (err && err.code) || 'E_UNKNOWN',
+      message: err && err.message,
+      status: err && err.status,
+      ms: Date.now() - startedAt,
+    });
+    throw err;
+  }
 }
 
 /** 解析 "¥ 1,286.00" / "$1,286.00" 之类的字符串为数字 */
@@ -87,7 +108,7 @@ function marketAppIdOf(appId, hashName) {
 const PRICE_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36';
 
-async function fetchPriceOverview(appId, hashName) {
+async function fetchPriceOverviewInner(appId, hashName, opts = {}) {
   const url = new URL('https://steamcommunity.com/market/priceoverview/');
   url.searchParams.set('appid', String(appId));
   url.searchParams.set('currency', '23'); // 人民币
@@ -108,14 +129,16 @@ async function fetchPriceOverview(appId, hashName) {
       'Accept-Language': 'zh-CN,zh;q=0.9',
       Referer: `https://steamcommunity.com/market/listings/${appId}/${encodeURIComponent(hashName)}`,
     },
-    signal: AbortSignal.timeout(8000),
   };
 
   let res = null;
   let directErr = null;
 
+  // 所有实际出站的查价都要经过全局令牌桶，避免各模块各自把 Steam 打成 429
+  await limiter.acquire('price', opts.priority);
   try {
-    res = await fetch(url.toString(), directInit);
+    // 超时从真正发出请求时开始算，不能包含排队等令牌的时间
+    res = await fetch(url.toString(), { ...directInit, signal: AbortSignal.timeout(8000) });
   } catch (err) {
     directErr = err;
   }
@@ -124,6 +147,7 @@ async function fetchPriceOverview(appId, hashName) {
     // 直连失败（网络/代理/401/403/5xx）→ 用社区页面通道再试一次
     if (!res || res.status === 401 || res.status === 403 || res.status >= 500) {
       try {
+        await limiter.acquire('price', opts.priority);
         res = await bridge.communityFetch(url.toString(), {
           headers: { Accept: 'application/json, text/plain, */*' },
         });
@@ -142,7 +166,13 @@ async function fetchPriceOverview(appId, hashName) {
   }
 
   if (res.status === 429) {
-    throw Object.assign(new Error('查价被限流（429）'), { code: 'E_RATE_LIMIT', retryable: true, appId });
+    limiter.penalize('price');
+    throw Object.assign(new Error('查价被限流（429）'), {
+      code: 'E_RATE_LIMIT',
+      retryable: true,
+      appId,
+      status: 429,
+    });
   }
   if (!res.ok) {
     throw Object.assign(new Error(`查价接口返回 ${res.status}`), { code: 'E_HTTP', appId, status: res.status });
@@ -155,6 +185,10 @@ async function fetchPriceOverview(appId, hashName) {
     json = null;
   }
   return json;
+}
+
+async function fetchPriceOverview(appId, hashName, opts = {}) {
+  return track('quote.price', () => fetchPriceOverviewInner(appId, hashName, opts));
 }
 
 /**
@@ -170,7 +204,11 @@ async function fetchPriceOverview(appId, hashName) {
 const ORDERBOOK_TTL = 10 * 60 * 1000;
 const orderBookCache = new Map();
 
-async function orderBookOne(appId, hashName) {
+async function orderBookOne(appId, hashName, opts = {}) {
+  return track('quote.orderbook', () => orderBookOneInner(appId, hashName, opts));
+}
+
+async function orderBookOneInner(appId, hashName, opts = {}) {
   const key = `${appId}:${hashName}`;
   const hit = orderBookCache.get(key);
   if (hit && Date.now() - hit.at < ORDERBOOK_TTL) return { ...hit, cached: true };
@@ -181,7 +219,16 @@ async function orderBookOne(appId, hashName) {
     try {
       const qp = encodeURIComponent(JSON.stringify([Number(cand), hashName]));
       const url = `https://steamcommunity.com/market/orderbook?q=Load&qp=${qp}`;
+      await limiter.acquire('orderbook', opts.priority);
       const res = await bridge.communityFetch(url, { headers: { Accept: 'application/json' } });
+      if (res.status === 429) {
+        limiter.penalize('orderbook');
+        throw Object.assign(new Error('订单簿被限流（429）'), {
+          code: 'E_RATE_LIMIT',
+          retryable: true,
+          status: 429,
+        });
+      }
       if (!res.ok) throw Object.assign(new Error(`订单簿返回 ${res.status}`), { code: 'E_HTTP' });
       const json = await res.json();
       const d = json && json.data && json.data.data;
@@ -229,6 +276,10 @@ function parseHistoryDate(str) {
 }
 
 async function priceHistory(appId, hashName, opts = {}) {
+  return track('quote.history', () => priceHistoryInner(appId, hashName, opts));
+}
+
+async function priceHistoryInner(appId, hashName, opts = {}) {
   const candidates = appCandidatesFor(appId, hashName);
   const tried = [];
   let lastError = null;
@@ -242,6 +293,7 @@ async function priceHistory(appId, hashName, opts = {}) {
     url.searchParams.set('language', 'schinese');
 
     let res;
+    await limiter.acquire('history', opts.priority);
     try {
       res = await bridge.communityFetch(url.toString(), {
         headers: { Accept: 'application/json, text/plain, */*' },
@@ -252,7 +304,11 @@ async function priceHistory(appId, hashName, opts = {}) {
     }
 
     if (res.status === 429) {
-      throw Object.assign(new Error('行情历史接口被限流（429），请稍后再试'), { code: 'E_RATE_LIMIT' });
+      limiter.penalize('history');
+      throw Object.assign(new Error('行情历史接口被限流（429），请稍后再试'), {
+        code: 'E_RATE_LIMIT',
+        status: 429,
+      });
     }
     if (!res.ok) {
       lastError = Object.assign(new Error(`历史行情接口返回 ${res.status}`), { code: 'E_HTTP' });
@@ -340,7 +396,7 @@ async function quoteOne(appId, hashName, opts = {}) {
     if (cancelFlag) break;
     tried.push(cand);
     try {
-      const json = await fetchPriceOverview(cand, hashName);
+      const json = await fetchPriceOverview(cand, hashName, opts);
 
       if (json && json.success === true) {
         const lowest = parsePrice(json.lowest_price);
@@ -410,11 +466,14 @@ async function quoteMany(appId, hashNames) {
   /**
    * 并发查价（轻量）。
    * 直连 priceoverview 后单次耗时主要在等待网络，串行会把"等待"白白叠加；
-   * 这里改成 3 个 worker + 全局最小间隔（默认仍由 quoteIntervalMs 控制），
-   * 遇到 429 时全体暂停 20 秒再继续，避免连续撞墙。
+   * 这里改成 3 个 worker，但真正的总速率由 net/limiter 的令牌桶控制
+   * （price 默认 20 次/分），遇到 429 时 limiter 会让整类请求一起暂停。
    */
   const concurrency = Math.min(4, Math.max(2, Number(settings.quoteConcurrency) || 3));
-  const perReqGap = Math.max(350, Math.round((Number(settings.quoteIntervalMs) || 1800) / 3));
+  // ★ 不再把间隔除以并发数 ★
+  // 旧写法 1800 / 3 = 600ms，相当于 100 次/分，远超实测的 20 次/分，是 429 的主要来源。
+  // 现在总速率由 net/limiter 的令牌桶控制，这个间隔只保证相邻任务不挤在一起。
+  const perReqGap = Math.max(350, Math.round(Number(settings.quoteIntervalMs) || 1800));
   let nextAllowedAt = 0;
   let pausedUntil = 0;
   let idx = 0;

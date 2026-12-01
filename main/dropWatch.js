@@ -184,7 +184,7 @@ async function checkOnce(opts = {}) {
       for (const d of drops.slice(0, 20)) {
         let q = null;
         try {
-          q = await market.quoteOne(d.appId, d.key);
+          q = await market.quoteOne(d.appId, d.key, { priority: 'background' });
         } catch {
           /* 单件查价失败就跳过价格 */
         }

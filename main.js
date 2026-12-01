@@ -774,6 +774,10 @@ ipcMain.handle('inventory:fetchMany', wrap(async (steamId, appIds, opts) => {
 ipcMain.handle('market:quote', wrap(async (appId, hashNames) => market.quoteMany(appId, hashNames)));
 ipcMain.handle('market:quoteOne', wrap(async (appId, hashName) => market.quoteOne(appId, hashName)));
 ipcMain.handle('market:stats', wrap(async () => market.queueStats()));
+ipcMain.handle('net:stats', wrap(async () => ({
+  limiter: require('./main/net/limiter').snapshot(),
+  metrics: require('./main/net/metrics').snapshot(),
+})));
 // 当前网页登录账号在 Steam 市场上的全部买卖记录（含用其它方式成交的）
 ipcMain.handle('market:myHistory', wrap(async (force) =>
   require('./main/marketHistory').myHistory({ force: !!force })));

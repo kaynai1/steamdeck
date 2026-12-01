@@ -109,7 +109,7 @@ async function runOnce() {
   let hits = 0;
   for (const a of alerts) {
     try {
-      const q = await market.quoteOne(a.appId, a.marketHashName, { force: true });
+      const q = await market.quoteOne(a.appId, a.marketHashName, { force: true, priority: 'background' });
       const price = Number(q && q.lowest);
       if (!(price > 0)) {
         a.lastCheckedAt = Date.now();
