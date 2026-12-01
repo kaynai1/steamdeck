@@ -40,7 +40,7 @@ npm start
 
 ```bash
 npm run dist          # NSIS 安装版
-npm run dist:portable # 免安装单文件
+npm run dist:all      # 同时构建 NSIS 安装版 + 免安装单文件
 ```
 
 产物在 `release/` 目录。
@@ -228,6 +228,15 @@ steamdesk/
 - 旧单分区迁移到每账号分区之前，会把整个 userData 目录快照到 `backup/pre-migration-<时间>/`（跳过缓存与日志，保留最近 3 份）；
 - 手动搬家仍用「设置 → 备份与恢复」，不包含加密凭证（换机器也解不开）。
 
+### 更新包下载
+
+- 检查更新走 `api.github.com`，匿名额度用尽时自动换直连出口、再回退 `releases.atom`；
+- 下载前并行探测「直连 + 内置加速镜像」各取 256KB 样本测速，选最快源；直连不慢于最快源 70% 时优先直连；
+- 按 HTTP Range 切成最多 4 段并行下载，单连接被限速时能明显叠加带宽；分片断点续传，连接空闲 45 秒自动重试；
+- 下载完用 GitHub API 返回的 SHA-256 `digest` 校验（老 Release 回退同目录 `SHA256SUMS.txt`），不匹配直接删除；
+- 走镜像但拿不到校验依据时不会自动运行安装程序，只打开所在文件夹；
+- 设置 → 版本更新 可填自定义镜像前缀（如 `https://hk.gh-proxy.com/`，或用 `https://镜像地址/{url}` 形式）。
+
 ---
 
 ## 十、开发与测试
@@ -248,6 +257,7 @@ npm start
 - `test/scheduler-test.js`：后台任务去重、并发上限、超时与统计；
 - `test/ipc-schema-test.js`：外链协议、参数边界、原型污染与上架计划；
 - `test/migration-backup-test.js`：分区迁移前整目录快照与跳过目录；
+- `test/updater-download-test.js`：镜像拼接、分段计划、选源优先级、SHA256SUMS 资产名；
 - `test/partition-test.js`：每账号分区隔离；
 - `test/bridge-smoke.js`：桥接超时、重建、A/B 账号与读写通道隔离；
 - `test/net-client-test.js`：错误归类、重试、指标、429 处罚；

@@ -91,6 +91,8 @@ const DEFAULTS = {
   ladderIntervalMin: 60,
   // 更新检查：默认走 GitHub Releases；自填 JSON 地址后优先用自定义源
   updateUrl: '',
+  // 自定义 GitHub 加速前缀（如 https://hk.gh-proxy.com/，或含 {url} 占位符）；留空用内置镜像
+  updateMirror: '',
   updateAutoEnabled: true,
   updateLastCheckAt: 0,
   updateLastVersion: '',

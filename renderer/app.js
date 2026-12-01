@@ -1246,6 +1246,25 @@ function fmtDlBytes(n) {
   return `${v}B`;
 }
 
+/** 下载速度（字节/秒）→ 人话 */
+function fmtDlSpeed(bps) {
+  const v = Number(bps) || 0;
+  if (v <= 0) return '';
+  if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB/s`;
+  return `${Math.max(1, Math.round(v / 1024))} KB/s`;
+}
+
+/** 下载进度事件 → 按钮上的文字（探测 / 下载 / 校验三种状态） */
+function dlProgressText(p) {
+  p = p || {};
+  if (p.probing) return '正在测试下载线路…';
+  if (p.verifying) return '校验安装包…';
+  const size = p.total ? `（${fmtDlBytes(p.got)}/${fmtDlBytes(p.total)}）` : '';
+  const sp = p.speed ? ` · ${fmtDlSpeed(p.speed)}` : '';
+  const conn = p.connections > 1 ? ` · ${p.connections} 连接` : '';
+  return p.percent ? `下载中 ${p.percent}%${size}${sp}${conn}` : `下载中…${size}${sp}`;
+}
+
 /** 顶栏红点角标：发现新版本后常亮，提醒还有更新没装 */
 function showUpdateDot(on) {
   const dot = $('#btnUpdateDot');
@@ -1280,15 +1299,13 @@ function renderUpdateResult(d) {
       let busy = false;
       dlProgressHandler = (p) => {
         if (!busy) return;
-        p = p || {};
-        const size = p.total ? `（${fmtDlBytes(p.got)}/${fmtDlBytes(p.total)}）` : '';
-        dl.textContent = p.percent ? `下载中 ${p.percent}%${size}` : `下载中…${size}`;
+        dl.textContent = dlProgressText(p);
       };
       dl.onclick = async () => {
         const btn = dl;
         busy = true;
         btn.disabled = true;
-        btn.textContent = '下载中…（约 76MB）';
+        btn.textContent = '正在准备下载…';
         const r = await call(SD.update.download(d.url), { silent: true });
         busy = false;
         btn.disabled = false;
@@ -1298,8 +1315,12 @@ function renderUpdateResult(d) {
           return;
         }
         const p = r.data || {};
-        toast(`安装包已下载到 ${p.path || '下载目录'}，安装程序即将打开`);
-        log('新版本安装包已下载并启动安装程序', 'g');
+        const extra = p.verified ? '（SHA-256 已校验）' : '';
+        toast(`安装包已下载到 ${p.path || '下载目录'}${extra}，安装程序即将打开`);
+        log(
+          `新版本安装包已下载${p.source === 'mirror' ? '（走加速镜像）' : ''}${p.verified ? '，校验通过' : ''}${p.launched ? '，已启动安装程序' : ''}`,
+          'g'
+        );
       };
     }
     const go = $('#updateGoBtn');
@@ -1491,6 +1512,7 @@ function fillSettingsForm() {
   if ($('#setAiModel')) $('#setAiModel').value = s.aiModel || 'gpt-4o-mini';
   if ($('#setExtOn')) $('#setExtOn').checked = s.extEnabled === true;
   if ($('#setUpdateUrl')) $('#setUpdateUrl').value = s.updateUrl || '';
+  if ($('#setUpdateMirror')) $('#setUpdateMirror').value = s.updateMirror || '';
   if ($('#setUpdateAuto')) $('#setUpdateAuto').checked = s.updateAutoEnabled !== false;
   sessionStatusRefresh();
   tradeStatusRefresh();
@@ -1990,14 +2012,20 @@ async function updateRefresh() {
     if (dlLink) {
       dlLink.onclick = async (e) => {
         e.preventDefault();
-        dlLink.textContent = '下载中…';
+        dlLink.textContent = '正在准备下载…';
+        const prev = dlProgressHandler;
+        dlProgressHandler = (p) => { dlLink.textContent = dlProgressText(p); };
         const r = await call(SD.update.download(), { silent: true });
+        dlProgressHandler = prev;
         dlLink.textContent = '下载并安装';
         if (!r.ok) {
           toast(r.message || '下载失败，可点「打开下载页」手动下载', true);
           return;
         }
-        toast(`安装包已下载到 ${(r.data && r.data.path) || '下载目录'}，安装程序即将打开`);
+        const d = r.data || {};
+        toast(
+          `安装包已下载到 ${d.path || '下载目录'}${d.verified ? '（SHA-256 已校验）' : ''}，安装程序即将打开`
+        );
       };
     }
     return;
@@ -2259,6 +2287,7 @@ async function saveSettings(opts = {}) {
     dailyGoalYuan: Math.max(0, Number($('#setDailyGoal') && $('#setDailyGoal').value) || 0),
     priceEnding: (($('#setPriceEnding .seg-btn.on') || {}).dataset || {}).end || 'none',
     updateUrl: $('#setUpdateUrl') ? $('#setUpdateUrl').value.trim() : '',
+    updateMirror: $('#setUpdateMirror') ? $('#setUpdateMirror').value.trim().slice(0, 300) : '',
     sessionWarnEnabled: $('#setSessionWarn') ? $('#setSessionWarn').checked : true,
     tradeWatchEnabled: $('#setTradeWatch') ? $('#setTradeWatch').checked : false,
     steamApiKey: $('#setSteamKey') ? $('#setSteamKey').value.trim() : '',
