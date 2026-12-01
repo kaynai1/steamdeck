@@ -44,6 +44,15 @@ const MIN_CHUNK_BYTES = 2 * 1024 * 1024;
 const PROBE_BYTES = 256 * 1024;
 const PROBE_TIMEOUT_MS = 9000;
 const IDLE_TIMEOUT_MS = 45 * 1000;
+/** 连续多少轮「一个字节都没多下」就放弃；只要有进展就一直续传（另有总时限） */
+const MAX_STALLED_ROUNDS = 8;
+const DOWNLOAD_DEADLINE_MS = 45 * 60 * 1000;
+/** 分片重试退避基数（测试里调小，避免等几秒） */
+const RETRY_BASE_MS = Number(process.env.STEAMDESK_UPDATE_RETRY_BASE_MS) || 500;
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
 const MIRROR_PREFIXES = [
   'https://hk.gh-proxy.com/',
   'https://ghfast.top/',
@@ -60,6 +69,10 @@ const events = new EventEmitter();
 events.setMaxListeners(20);
 
 let last = null;
+/** 正在进行的下载（同一时间只允许一个） */
+let downloadInFlight = null;
+/** 当前下载状态：供弹窗重开时恢复「下载中 xx%」而不是又出现一个可点的按钮 */
+const dlState = { running: false, progress: null };
 
 function withTimeout(promise, ms, label) {
   let t = null;
@@ -622,7 +635,16 @@ async function runChunks(parts, candidates, onBytes, onActive) {
       onActive(active);
       try {
         let lastErr = null;
-        for (let round = 0; round < 2 && part.done < len; round++) {
+        let prevDone = -1;
+        let stalled = 0;
+        const deadline = Date.now() + DOWNLOAD_DEADLINE_MS;
+        while (part.done < len) {
+          // 所有候选源都试过还没下完，说明链路在抖：退避后从已下载位置续传，
+          // 不再按「两轮就放弃」直接报错（10 分钟下 100MB 的弱网很常见）。
+          // 有进展就一直续传；连续 MAX_STALLED_ROUNDS 轮一点没动才放弃。
+          if (stalled >= MAX_STALLED_ROUNDS || Date.now() > deadline) {
+            throw lastErr || new Error('分段下载不完整，请重试');
+          }
           for (const cand of usable) {
             try {
               await fetchPartOnce(part, cand, onBytes);
@@ -632,8 +654,13 @@ async function runChunks(parts, candidates, onBytes, onActive) {
               if (e.code === 'E_NO_RANGE') throw e;
             }
           }
+          // 只有这一轮真的没推进才退避；有进展就继续下，别让弱网白白多等
+          stalled = part.done > prevDone ? 0 : stalled + 1;
+          prevDone = part.done;
+          if (part.done < len && stalled) {
+            await sleep(Math.min(8000, RETRY_BASE_MS * 2 ** Math.min(stalled, 4)));
+          }
         }
-        if (part.done < len) throw lastErr || new Error('分段下载不完整');
       } finally {
         active -= 1;
         onActive(active);
@@ -704,6 +731,21 @@ async function streamToFile(url, file, totalHint, onBytes) {
 }
 
 async function downloadUpdate(url) {
+  // 同一时间只允许一个下载：重复点按钮会让两个流程同时写同一批分片，
+  // 进度数字在两条流之间来回跳，还会拼出损坏的安装包。
+  if (downloadInFlight) return downloadInFlight;
+  dlState.running = true;
+  dlState.progress = { got: 0, total: Number(last && last.size) || 0, percent: 0, speed: 0, connections: 0, probing: true };
+  downloadInFlight = doDownloadUpdate(url)
+    .finally(() => {
+      downloadInFlight = null;
+      dlState.running = false;
+      dlState.progress = null;
+    });
+  return downloadInFlight;
+}
+
+async function doDownloadUpdate(url) {
   const target = String(url || (last && last.url) || '').trim();
   if (!target) throw new Error('没有可用的下载地址');
   if (!allowedUrl(target)) throw new Error('下载地址必须是 https 地址');
@@ -733,7 +775,9 @@ async function downloadUpdate(url) {
   let lastEmit = 0;
   let lastGot = 0;
   let lastAt = Date.now();
+  let lastBytesAt = Date.now();
   let speed = 0;
+  let restarting = false;
   const emit = (force) => {
     const now = Date.now();
     const dt = now - lastAt;
@@ -745,21 +789,29 @@ async function downloadUpdate(url) {
     }
     if (!force && now - lastEmit < 300) return;
     lastEmit = now;
-    events.emit('dl-progress', {
+    const snapshot = {
       got,
       total,
       percent: total ? Math.min(100, Math.round((got / total) * 100)) : 0,
       speed: Math.max(0, Math.round(speed)),
       connections,
-    });
+      // 3 秒没有新数据：界面显示「连接中断，正在续传」，别让人以为卡死
+      stalled: got > 0 && got < total && now - lastBytesAt > 3000,
+      // 回退到单流：进度确实会从 0 开始，界面要说明原因
+      restarting,
+    };
+    dlState.progress = snapshot;
+    events.emit('dl-progress', snapshot);
   };
   const onBytes = (n) => {
+    lastBytesAt = Date.now();
     got += n;
     emit(false);
   };
 
   // ① 并行探速：直连和镜像各取 256KB 样本，选出真正能跑满带宽的源
   events.emit('dl-progress', { got: 0, total, percent: 0, speed: 0, connections: 0, probing: true });
+  dlState.progress = { got: 0, total, percent: 0, speed: 0, connections: 0, probing: true };
   const probes = await Promise.all(
     downloadCandidates(target).map((cand) =>
       probeCandidate(cand).catch((e) => Object.assign({}, cand, { ok: false, error: e }))
@@ -792,6 +844,8 @@ async function downloadUpdate(url) {
     lastGot = got;
     lastAt = Date.now();
     emit(true);
+    // 心跳：连接卡住时没有新字节，界面也能看到「正在续传」而不是停在旧百分比
+    const heartbeat = setInterval(() => emit(false), 1000);
     try {
       await runChunks(parts, ordered, onBytes, (n) => {
         connections = n;
@@ -812,8 +866,12 @@ async function downloadUpdate(url) {
       lastGot = 0;
       lastAt = Date.now();
       connections = 1;
+      restarting = true;
       emit(true);
       total = await streamToFile(best.url, file, total, onBytes);
+      restarting = false;
+    } finally {
+      clearInterval(heartbeat);
     }
   } else {
     // ③ 源不支持分段或总大小未知：单流下载
@@ -828,14 +886,16 @@ async function downloadUpdate(url) {
   // ★ 完整性校验 ★
   // 优先用检查更新时 GitHub API 返回的 asset digest（可信），老 Release 没 digest
   // 时再读同目录 SHA256SUMS.txt。走镜像但拿不到哈希时不自动运行安装程序。
-  events.emit('dl-progress', {
+  const verifyEvent = {
     got: got || total,
     total: total || got,
     percent: 100,
     speed: 0,
     connections: 0,
     verifying: true,
-  });
+  };
+  dlState.progress = verifyEvent;
+  events.emit('dl-progress', verifyEvent);
   const expected = knownDigest(target) || (await expectedSha256(target, assetNameOf(target)));
   const official = isOfficialUpdate(target);
   let verified = false;
@@ -884,6 +944,9 @@ function getState() {
     lastAt: Number(s.updateLastCheckAt) || 0,
     lastVersion: s.updateLastVersion || '',
     last,
+    // 下载进行中：弹窗重新打开时直接显示进度，而不是又出现一个可点的按钮
+    downloading: dlState.running,
+    progress: dlState.running ? dlState.progress : null,
   };
 }
 
@@ -899,6 +962,7 @@ module.exports = {
   _applyMirror: applyMirror,
   _downloadCandidates: downloadCandidates,
   _planChunks: planChunks,
+  _runChunks: runChunks,
   _orderProbes: orderProbes,
   _assetNameOf: assetNameOf,
 };

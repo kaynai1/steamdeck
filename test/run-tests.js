@@ -14,6 +14,7 @@ const files = [
   'ipc-schema-test.js',
   'migration-backup-test.js',
   'updater-download-test.js',
+  'updater-resume-test.js',
   'image-proxy-test.js',
   'partition-test.js',
   'proxy-fallback-test.js',

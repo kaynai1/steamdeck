@@ -1276,6 +1276,8 @@ function dlProgressText(p) {
   const size = p.total ? `（${fmtDlBytes(p.got)}/${fmtDlBytes(p.total)}）` : '';
   const sp = p.speed ? ` · ${fmtDlSpeed(p.speed)}` : '';
   const conn = p.connections > 1 ? ` · ${p.connections} 连接` : '';
+  if (p.restarting) return `下载源不支持分段，正在重新下载 ${p.percent || 0}%`;
+  if (p.stalled) return `下载中 ${p.percent || 0}%${size} · 连接中断，正在续传`;
   return p.percent ? `下载中 ${p.percent}%${size}${sp}${conn}` : `下载中…${size}${sp}`;
 }
 
@@ -1315,6 +1317,14 @@ function renderUpdateResult(d) {
         if (!busy) return;
         dl.textContent = dlProgressText(p);
       };
+      // 关掉弹窗再打开时下载可能还在跑：补上进度，别让按钮又变成可点的
+      call(SD.update.state(), { silent: true, noLog: true }).then((r) => {
+        const st = r && r.ok && r.data;
+        if (!st || !st.downloading || !dl.isConnected) return;
+        busy = true;
+        dl.disabled = true;
+        dl.textContent = dlProgressText(st.progress || {});
+      });
       dl.onclick = async () => {
         const btn = dl;
         busy = true;
