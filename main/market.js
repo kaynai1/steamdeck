@@ -7,6 +7,7 @@ const bridge = require('./steamBridge');
 const archive = require('./archive');
 const limiter = require('./net/limiter');
 const metrics = require('./net/metrics');
+const client = require('./net/client');
 
 const emitter = new EventEmitter();
 
@@ -137,8 +138,14 @@ async function fetchPriceOverviewInner(appId, hashName, opts = {}) {
   // 所有实际出站的查价都要经过全局令牌桶，避免各模块各自把 Steam 打成 429
   await limiter.acquire('price', opts.priority);
   try {
-    // 超时从真正发出请求时开始算，不能包含排队等令牌的时间
-    res = await fetch(url.toString(), { ...directInit, signal: AbortSignal.timeout(8000) });
+    // 超时从真正发出请求时开始算，不能包含排队等令牌的时间。
+    // 走 Electron 的 net.fetch（Chromium 网络栈 + 登录分区），
+    // 设置里的 loginProxy 才会对查价生效；Node 的全局 fetch 不走代理。
+    res = await client.steamFetch(
+      url.toString(),
+      { ...directInit, signal: AbortSignal.timeout(8000) },
+      true
+    );
   } catch (err) {
     directErr = err;
   }

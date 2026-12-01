@@ -3,6 +3,7 @@
 const store = require('./store');
 const session = require('./session');
 const bridge = require('./steamBridge');
+const net = require('./net/client');
 const registry = require('./appRegistry');
 const imageProxy = require('./imageProxy');
 
@@ -31,7 +32,8 @@ async function hit(id, appId, ctx, extra) {
   url.searchParams.set('count', String(extra.count || 2000));
   if (extra.startAssetId) url.searchParams.set('start_assetid', extra.startAssetId);
 
-  const res = await bridge.communityFetch(url.toString(), {
+  const res = await net.communityGet(url.toString(), {
+    label: 'inventory',
     headers: { Accept: 'application/json, text/plain, */*' },
   });
 

@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const store = require('./store');
 const session = require('./session');
-const bridge = require('./steamBridge');
+const net = require('./net/client');
 
 /**
  * Steam 手机令牌确认（在软件内点"确认"，不用再掏手机）
@@ -201,7 +201,8 @@ async function getConfirmations(steamId, identitySecret) {
   u.searchParams.set('m', 'react');
   u.searchParams.set('tag', 'conf');
 
-  const res = await bridge.request(u.toString(), {
+  const res = await net.communityGet(u.toString(), {
+    label: 'conf.list',
     headers: {
       Accept: 'application/json, text/javascript, */*; q=0.01',
       'X-Requested-With': 'XMLHttpRequest',
@@ -237,7 +238,8 @@ async function allowOne(steamId, identitySecret, conf, time, index) {
   u.searchParams.set('m', 'react');
   u.searchParams.set('tag', 'allow');
 
-  const res = await bridge.request(u.toString(), {
+  const res = await net.communityGet(u.toString(), {
+    label: 'conf.allow',
     headers: {
       Accept: 'application/json, text/javascript, */*; q=0.01',
       'X-Requested-With': 'XMLHttpRequest',

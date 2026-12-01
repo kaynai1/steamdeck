@@ -5,6 +5,7 @@ const store = require('./store');
 const session = require('./session');
 const market = require('./market');
 const bridge = require('./steamBridge');
+const net = require('./net/client');
 const imageProxy = require('./imageProxy');
 const logger = require('./logger');
 
@@ -188,7 +189,7 @@ async function sellOne(ctx, row) {
   // Cookie / Origin / Referer / Sec-Fetch 由 Chromium 原生带上，等价于网页点"出售"。
   // sessionid 不再由主进程拼：通道会在页面里现读 g_sessionID / document.cookie，
   // 保证表单字段和浏览器实际发出的 Cookie 是同一份（否则 Steam 会回"会话校验失败"）。
-  const res = await bridge.postForm(
+  const res = await net.communityForm(
     'https://steamcommunity.com/market/sellitem/',
     {
       appid: String(row.appId),
@@ -198,6 +199,7 @@ async function sellOne(ctx, row) {
       price: String(priceInCents),
     },
     {
+      label: 'market.sell',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         'X-Requested-With': 'XMLHttpRequest',
@@ -559,7 +561,8 @@ function buildListingsUrl({ appId, start = 0 }) {
 async function getListingsJson(url) {
   // 走 bridge 让 Cookie 按域自动匹配。
   // 曾经这里返回 400：用错域的凭证请求社区接口，Steam 判定会话无效。
-  const res = await bridge.communityFetch(url, {
+  const res = await net.communityGet(url, {
+    label: 'market.listings',
     headers: {
       Accept: 'application/json, text/javascript, */*; q=0.01',
       'X-Requested-With': 'XMLHttpRequest',
@@ -714,7 +717,7 @@ async function removeListing(steamId, listingId) {
 
   const post = async () => {
     // 只发 sessionid（由通道页面自己补上），和 Steam 网页发的表单完全一致
-    const r = await bridge.postForm(url, {}, opts);
+    const r = await net.communityForm(url, {}, { ...opts, label: 'market.remove' });
     return r;
   };
 

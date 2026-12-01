@@ -14,6 +14,7 @@ const store = require('./store');
 const logger = require('./logger');
 const session = require('./session');
 const bridge = require('./steamBridge');
+const net = require('./net/client');
 const notify = require('./notify');
 
 const FIRST_DELAY = 5 * 60 * 1000;
@@ -71,7 +72,8 @@ async function checkOnce(opts = {}) {
   running = true;
   state.lastAt = Date.now();
   try {
-    const res = await bridge.request('https://steamcommunity.com/my/', {
+    const res = await net.communityGet('https://steamcommunity.com/my/', {
+      label: 'session.watch',
       headers: { Accept: 'text/html,application/xhtml+xml' },
     });
     const text = await res.text();
