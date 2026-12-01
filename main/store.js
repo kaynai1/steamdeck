@@ -234,12 +234,22 @@ function encryptSecret(plain) {
   return safeStorage.encryptString(plain);
 }
 
+/**
+ * 凭证文件写入必须原子：先写同目录临时文件再 rename。
+ * 直接 writeFileSync 时如果断电/崩溃，可能一次损坏所有账号的加密 Cookie 备份。
+ */
+function writeSecrets(all) {
+  fs.mkdirSync(path.dirname(secretsFile), { recursive: true });
+  const tmp = `${secretsFile}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(all), { mode: 0o600 });
+  fs.renameSync(tmp, secretsFile);
+}
+
 function saveSecret(name, plain) {
   const buf = encryptSecret(plain);
   const all = readSecrets();
   all[name] = buf.toString('base64');
-  fs.mkdirSync(path.dirname(secretsFile), { recursive: true });
-  fs.writeFileSync(secretsFile, JSON.stringify(all), { mode: 0o600 });
+  writeSecrets(all);
 }
 
 function readSecret(name) {
@@ -264,7 +274,7 @@ function removeSecret(name) {
   const all = readSecrets();
   if (!all[name]) return;
   delete all[name];
-  fs.writeFileSync(secretsFile, JSON.stringify(all), { mode: 0o600 });
+  writeSecrets(all);
 }
 
 module.exports = {

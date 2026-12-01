@@ -16,6 +16,7 @@
 const store = require('./store');
 const logger = require('./logger');
 const session = require('./session');
+const client = require('./net/client');
 const { getIdleDropGames } = require('./storeSearch');
 const hotIdle = require('./hotIdle');
 
@@ -63,19 +64,23 @@ async function searchCheapest(appId) {
   u.searchParams.set('norender', '1');
 
   // 必须走 Electron 的会话请求：它跟着系统代理走（国内直连社区接口经常超时），
-  // 也自带 persist:steam 的 Cookie；退出登录的用户同样能读公开市场。
+  // 也自带账号分区的 Cookie；退出登录的用户同样能读公开市场。
+  // 限速、429 处罚、重试和指标统一交给 net/client。
   let res;
   try {
-    res = await session.authFetch(u.toString(), {
+    res = await client.publicFetch(u.toString(), {
+      label: 'idle.marketSearch',
+      limit: 'community',
+      priority: 'background',
+      retries: 1,
+      timeoutMs: 12000,
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(12000),
     });
   } catch (e) {
     throw Object.assign(new Error(`连接 Steam 社区失败：${(e && e.message) || 'timeout'}`), {
-      code: 'E_NET',
+      code: (e && e.code) || 'E_NET',
     });
   }
-  if (res.status === 429) throw Object.assign(new Error('Steam 市场限流了，过几分钟再刷新'), { code: 'E_RATE_LIMIT' });
   if (!res.ok) throw new Error(`Steam 市场返回 HTTP ${res.status}`);
   const text = await res.text();
   let json = null;

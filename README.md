@@ -179,3 +179,66 @@ steamdesk/
 - 游戏库"已拥有游戏"部分需要 Steam Web API Key（可选，不填则只看本地已安装）
 - 行情查价受 Steam 限流影响，库存很大时需要分多次跑
 - 授权层目前完全放行，收费版本需要自行接服务端校验
+
+---
+
+## 九、故障排查
+
+### 设置 → 接口健康
+
+- **接口**：最近 1 小时按 label 统计的成功率、P95、429 次数与最近错误码；
+- **限速令牌桶**：查价 / 订单簿 / 历史 / 社区四个桶的实时速率、等待数、暂停剩余时间；
+- **会话通道**：每个账号的读 / 写隐藏窗口状态（窗口上限 8 个，超出回收最久未用的）；
+- **熔断**：连续失败的接口会暂停 30 秒，期间请求直接返回 `E_CIRCUIT_OPEN`；
+- **备用接口**：查价 / 订单簿的备用数据源冷却状态；
+- **接口自检**：逐项发真实请求（公开查价、市场搜索、登录态、我的挂单、历史行情）。
+
+限速参数可以直接在下方输入框调整（5–240 次/分），保存后立即生效。
+
+### 常见错误码
+
+| 错误码 | 含义 | 处理 |
+|---|---|---|
+| `E_NET_TIMEOUT` | 网络超时 | 检查代理 / 网络，稍后重试 |
+| `E_NET` | 连接失败、DNS、代理断开 | 检查 `loginProxy` 与系统代理 |
+| `E_RATE_LIMIT` | Steam 429 | 等提示的秒数；软件已全局暂停该类请求 |
+| `E_UPSTREAM_5XX` | Steam 服务异常 | 已自动退避重试，仍失败就稍后再试 |
+| `E_AUTH` | 登录态失效 | 到「账号管理」重新网页登录 |
+| `E_BRIDGE_LOAD` | 会话窗口打不开 | 检查网络/代理；软件会自动重建窗口 |
+| `E_CIRCUIT_OPEN` | 接口连续失败被熔断 | 等 30 秒自动恢复，或查看健康页原因 |
+| `E_UPDATE_HASH` | 更新包校验失败 | 已删除下载文件，去 GitHub Releases 手动下载 |
+
+### 日志与诊断
+
+- 日志目录：`%APPDATA%/steamdesk/logs`（macOS 为 `~/Library/Application Support/steamdesk/logs`），保留 30 天，单日超过 5MB 自动切分；
+- 日志写入前会统一脱敏 `steamLoginSecure`、`sessionid`、`ssfn`、`Bearer`、API Key 等字段；
+- 设置 → 备份与恢复 → 导出诊断包：包含脱敏设置、最近日志、网络指标、限速/熔断/通道状态；
+- 需要逐请求排查时，用 `STEAMDESK_NET_DEBUG=1` 启动，会额外记录每条请求的 label / 状态 / 耗时 / trace id。
+
+### 数据备份
+
+- 每天自动把 `settings.json`、`cache.json`、`secrets.bin`、会话备份复制到 `backup/YYYY-MM-DD/`，保留 7 份；
+- 手动搬家仍用「设置 → 备份与恢复」，不包含加密凭证（换机器也解不开）。
+
+---
+
+## 十、开发与测试
+
+```bash
+npm install
+npm test          # 单测 + 故障注入（本地 HTTP 服务，不需要 Electron 二进制）
+npm run test:soak # 额外跑 500 次混合请求浸泡
+npm start
+```
+
+测试覆盖：
+
+- `test/limiter-test.js`：令牌桶速率、优先级、429 处罚；
+- `test/circuit-test.js`：熔断阈值、半开探测、401/429 不参与熔断；
+- `test/endpoints-test.js`：备用接口解析（搜索、挂单片段、直方图）；
+- `test/partition-test.js`：每账号分区隔离；
+- `test/bridge-smoke.js`：桥接超时、重建、A/B 账号与读写通道隔离；
+- `test/net-client-test.js`：错误归类、重试、指标、429 处罚；
+- `test/fault-injection.js`：5xx 重试、429、挂起、连接重置、熔断与浸泡。
+
+CI 在 `.github/workflows/ci.yml`，push 到 `main` 或开 PR 时在 `windows-latest` 上跑 `npm ci && npm test`。

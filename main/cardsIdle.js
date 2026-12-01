@@ -19,6 +19,7 @@
  */
 
 const session = require('./session');
+const client = require('./net/client');
 
 const BADGE_URL = (sid) => `https://steamcommunity.com/profiles/${sid}/badges/?sort=p`;
 
@@ -69,10 +70,18 @@ async function progress() {
   }
 
   const fetchOnce = () =>
-    session.authFetch(BADGE_URL(ses.steamId)).then((r) => {
-      if (r.status && r.status >= 400) throw new Error(`徽章页返回 HTTP ${r.status}`);
-      return r.text();
-    });
+    client
+      .accountFetch(ses.steamId, BADGE_URL(ses.steamId), {
+        label: 'cards.badges',
+        limit: 'community',
+        priority: 'background',
+        timeoutMs: 20000,
+        headers: { Accept: 'text/html,application/xhtml+xml' },
+      })
+      .then((r) => {
+        if (r.status && r.status >= 400) throw new Error(`徽章页返回 HTTP ${r.status}`);
+        return r.text();
+      });
 
   let html;
   try {

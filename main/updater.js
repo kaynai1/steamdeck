@@ -20,6 +20,7 @@
 
 const { app, shell, net, session } = require('electron');
 const { EventEmitter } = require('events');
+const crypto = require('crypto');
 const store = require('./store');
 const logger = require('./logger');
 const notify = require('./notify');
@@ -356,6 +357,58 @@ function openDownload(url) {
 const fs = require('fs');
 const path = require('path');
 
+function isOfficialUpdate(url) {
+  try {
+    const u = new URL(String(url || ''));
+    return (
+      u.protocol === 'https:' &&
+      u.hostname === 'github.com' &&
+      /^\/kaynai1\/steamdeck\//i.test(u.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** 下载完成后计算 SHA-256（流式，避免 70MB+ 安装包整块进内存） */
+function sha256Of(file) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(file);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+/**
+ * 尝试读取同目录的 SHA256SUMS.txt（Release 附件约定）。
+ * 找不到不算失败：老版本发布包没有这个文件，仍然允许手动下载安装，
+ * 但不会自动启动安装程序（见 downloadUpdate 末尾）。
+ */
+async function expectedSha256(target, fileName) {
+  try {
+    const u = new URL(target);
+    const parts = u.pathname.split('/');
+    parts[parts.length - 1] = 'SHA256SUMS.txt';
+    u.pathname = parts.join('/');
+    const res = await updaterFetch(u.toString(), {
+      headers: { 'User-Agent': 'SteamDesk-Updater' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    if (!res.ok) return '';
+    const text = await res.text();
+    for (const line of String(text || '').split(/\r?\n/)) {
+      const m = line.trim().match(/^([a-f0-9]{64})\s+\*?(.+)$/i);
+      if (m && m[2].trim() === fileName) return m[1].toLowerCase();
+    }
+  } catch {
+    /* 没有校验文件或网络失败都不阻塞下载 */
+  }
+  return '';
+}
+
 async function downloadUpdate(url) {
   const target = String(url || (last && last.url) || '').trim();
   if (!target) throw new Error('没有可用的下载地址');
@@ -426,10 +479,39 @@ async function downloadUpdate(url) {
   emitProgress(true);
   logger.info('更新安装包已下载', { file, bytes: got || total });
 
-  const launched = /\.exe$/i.test(name)
+  // ★ 完整性校验 ★
+  // Release 里带 SHA256SUMS.txt 时必须匹配；没有时只记日志，
+  // 并且不再自动启动安装程序（改成打开所在文件夹，由用户确认）。
+  const official = isOfficialUpdate(target);
+  const expected = await expectedSha256(target, name);
+  let verified = false;
+  if (expected) {
+    const actual = await sha256Of(file);
+    if (actual !== expected) {
+      try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+      throw Object.assign(
+        new Error('更新包校验失败（SHA-256 不匹配），已删除下载文件，请到 GitHub Releases 手动下载'),
+        { code: 'E_UPDATE_HASH' }
+      );
+    }
+    verified = true;
+    logger.info('更新包 SHA-256 校验通过', { file });
+  } else {
+    logger.warn('更新包没有 SHA256SUMS.txt，跳过校验', { file, official });
+  }
+
+  // 只对官方仓库的安装包自动运行；自定义更新源一律只打开文件夹。
+  const canAutoRun = official && (verified || !expected);
+  const launched = canAutoRun && /\.exe$/i.test(name)
     ? shell.openPath(file).then((r) => r === '').catch(() => false)
     : shell.showItemInFolder(file);
-  return { path: file, bytes: got || total, launched: await Promise.resolve(launched) };
+  return {
+    path: file,
+    bytes: got || total,
+    verified,
+    official,
+    launched: await Promise.resolve(launched),
+  };
 }
 
 function getState() {

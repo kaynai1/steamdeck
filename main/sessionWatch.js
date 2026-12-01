@@ -20,6 +20,7 @@ const notify = require('./notify');
 const FIRST_DELAY = 5 * 60 * 1000;
 const TICK_MS = 60 * 60 * 1000;
 const NOTIFY_GAP = 6 * 60 * 60 * 1000;
+const MAX_BACKOFF_MS = 6 * 60 * 60 * 1000;
 
 let file = null;
 let state = { lastAt: 0, lastResult: null, notifiedAt: 0 };
@@ -27,6 +28,7 @@ let timer = null;
 let firstTimer = null;
 let running = false;
 let iconPath = '';
+let errorStreak = 0;
 
 function init(baseDir) {
   if (!baseDir) return;
@@ -88,6 +90,7 @@ async function checkOnce(opts = {}) {
     } else {
       result = { at: Date.now(), state: 'ok', message: '登录态正常' };
     }
+    errorStreak = 0;
     state.lastResult = result;
     if (result.state === 'bad' && Date.now() - state.notifiedAt > NOTIFY_GAP) {
       state.notifiedAt = Date.now();
@@ -99,6 +102,7 @@ async function checkOnce(opts = {}) {
     if (result.state === 'bad') logger.warn('登录态预警：会话失效');
     return result;
   } catch (err) {
+    errorStreak += 1;
     const result = { at: Date.now(), state: 'error', message: (err && err.message) || '检查失败' };
     state.lastResult = result;
     save();
@@ -109,23 +113,51 @@ async function checkOnce(opts = {}) {
   }
 }
 
-function tick() {
+function nextDelay() {
+  // 抖动 ±5 分钟，避免同一时间大量用户一起请求；
+  // 连续失败时指数退避，最长 6 小时，别在断网时每小时都去撞一次。
+  const jitter = Math.floor(Math.random() * 10 * 60 * 1000) - 5 * 60 * 1000;
+  if (errorStreak > 0) {
+    return Math.min(MAX_BACKOFF_MS, TICK_MS * 2 ** Math.min(errorStreak, 4));
+  }
+  return Math.max(10 * 60 * 1000, TICK_MS + jitter);
+}
+
+function scheduleNext(delay) {
+  if (timer) clearTimeout(timer);
+  timer = setTimeout(async () => {
+    await tick();
+    scheduleNext(nextDelay());
+  }, delay);
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+async function tick() {
   const s = store.getSettings();
   if (s.sessionWarnEnabled === false) return;
   if (s.automationPaused === true) return;
-  checkOnce().catch(() => {});
+  try {
+    await checkOnce();
+  } catch {
+    /* checkOnce 自己已经处理错误 */
+  }
 }
 
 function start(opts = {}) {
   iconPath = opts.icon || '';
   if (timer) return;
-  firstTimer = setTimeout(tick, FIRST_DELAY);
-  timer = setInterval(tick, TICK_MS);
+  // 启动后先做一次预检：上次检查超过 1 小时就尽快确认会话是否还有效。
+  const stale = !state.lastAt || Date.now() - state.lastAt > TICK_MS;
+  firstTimer = setTimeout(() => {
+    tick().catch(() => {});
+    scheduleNext(nextDelay());
+  }, stale ? 20 * 1000 : FIRST_DELAY);
+  if (typeof firstTimer.unref === 'function') firstTimer.unref();
 }
 
 function stop() {
   if (firstTimer) clearTimeout(firstTimer);
-  if (timer) clearInterval(timer);
+  if (timer) clearTimeout(timer);
   firstTimer = null;
   timer = null;
 }

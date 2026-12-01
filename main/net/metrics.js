@@ -10,7 +10,8 @@
  * 社区确认、体检、商店公开接口等），通过 IPC `net:stats` 读取。
  */
 
-const MAX_SAMPLES = 300;
+const MAX_SAMPLES = 1000;
+const WINDOW_MS = 60 * 60 * 1000; // 与界面文案「最近 1 小时」保持一致
 const buckets = new Map();
 
 function bucketOf(label) {
@@ -54,8 +55,14 @@ function record(label, info = {}) {
     b.lastError = String(info.message || '').slice(0, 200);
   }
 
-  b.samples.push(ms);
-  if (b.samples.length > MAX_SAMPLES) b.samples.shift();
+  b.samples.push({ ms, at: Date.now() });
+  while (b.samples.length > MAX_SAMPLES) b.samples.shift();
+}
+
+function recentSamples(b, now = Date.now()) {
+  const cutoff = now - WINDOW_MS;
+  b.samples = b.samples.filter((s) => s && s.at >= cutoff);
+  return b.samples;
 }
 
 function percentile(samples, p) {
@@ -67,17 +74,20 @@ function percentile(samples, p) {
 
 function snapshot() {
   const out = {};
+  const now = Date.now();
   for (const [label, b] of buckets) {
+    const samples = recentSamples(b, now).map((s) => s.ms);
     out[label] = {
       count: b.count,
       ok: b.ok,
       fail: b.fail,
       status429: b.status429,
       byCode: { ...b.byCode },
-      avgMs: b.count ? Math.round(b.totalMs / b.count) : 0,
-      p50Ms: percentile(b.samples, 0.5),
-      p95Ms: percentile(b.samples, 0.95),
+      avgMs: samples.length ? Math.round(samples.reduce((s, n) => s + n, 0) / samples.length) : 0,
+      p50Ms: percentile(samples, 0.5),
+      p95Ms: percentile(samples, 0.95),
       maxMs: b.maxMs,
+      windowSamples: samples.length,
       lastAt: b.lastAt,
       lastCode: b.lastCode,
       lastError: b.lastError,

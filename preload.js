@@ -53,6 +53,7 @@ contextBridge.exposeInMainWorld('api', {
     detectProxy: () => invoke('net:detectProxy'),
     stats: () => invoke('net:stats'),
     probe: (steamId) => invoke('net:probe', steamId),
+    setLimits: (patch) => invoke('net:setLimits', patch),
   },
   names: {
     titles: (titles) => invoke('names:titles', titles),

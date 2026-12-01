@@ -715,6 +715,29 @@ class Channel {
 /* ---------------------------- 通道注册表 ---------------------------- */
 
 const channels = new Map();
+// 每个 (账号, 读写) 一个隐藏窗口。账号很多时不能无限增长：
+// 超过上限先回收最久没活动、且没有排队任务的通道（Cookie 留在分区里，下次重建即可）。
+const MAX_CHANNELS = 8;
+
+function channelKey(ch) {
+  return `${ch.steamId}|${ch.role}`;
+}
+
+function evictOneIdleChannel() {
+  let victim = null;
+  let victimAt = Infinity;
+  for (const ch of channels.values()) {
+    if (ch.busy || ch.queue.length) continue;
+    if (ch.lastActivityAt < victimAt) {
+      victim = ch;
+      victimAt = ch.lastActivityAt;
+    }
+  }
+  if (!victim) return false;
+  channels.delete(channelKey(victim));
+  victim.resetWindow();
+  return true;
+}
 
 /**
  * 每个 (账号, 读/写) 一条通道。
@@ -727,10 +750,23 @@ function channelFor(steamId, role = 'read') {
   const key = `${id}|${r}`;
   let ch = channels.get(key);
   if (!ch) {
+    if (channels.size >= MAX_CHANNELS) evictOneIdleChannel();
     ch = new Channel(id, r);
     channels.set(key, ch);
   }
   return ch;
+}
+
+/** 系统从睡眠恢复 / 网络切换后调用：丢掉所有空闲窗口，下一次请求重建 */
+function destroyIdleAll() {
+  let n = 0;
+  for (const [key, ch] of channels) {
+    if (ch.busy || ch.queue.length) continue;
+    channels.delete(key);
+    ch.resetWindow();
+    n += 1;
+  }
+  return n;
 }
 
 /**
@@ -798,24 +834,15 @@ function maskSid(s) {
 /* ------------------------------ 公共 API ------------------------------ */
 
 /**
- * 供业务模块直接使用：优先走页面通道；
- * 只有通道本身不可用（窗口装不起来 / 导航失败）才回落到旧的 session.authFetch，
- * 这样离线查价等公开接口在极端情况下仍有兜底，不至于整页不可用。
+ * 兼容旧调用方的别名。
+ *
+ * ★ 不再回落到 session.authFetch ★
+ * 那条通道用 Node 侧拼 Cookie 发请求，Steam 会按 Origin/Referer 校验返回 401/400，
+ * 最终把「通道加载失败」伪装成「登录失效」。现在通道失败就如实抛 E_BRIDGE*，
+ * 由 net/client 决定是否重试或切换备用接口。
  */
-async function communityFetch(target, options = {}) {
-  const ch = channelFor(options.steamId, options.role);
-  try {
-    return await ch.request(target, options);
-  } catch (err) {
-    if (err && (err.code === 'E_BRIDGE' || err.code === 'E_BRIDGE_LOAD')) {
-      try {
-        return await session.authFetch(normalizeUrl(target), options, options.steamId);
-      } catch {
-        throw err;
-      }
-    }
-    throw err;
-  }
+function communityFetch(target, options = {}) {
+  return channelFor(options.steamId, options.role).request(target, options);
 }
 
 function request(target, options = {}) {
@@ -921,9 +948,27 @@ async function diagnose(steamId) {
   return out;
 }
 
-/** 队列状态；带 steamId 查该账号，不带返回当前通道 + 所有通道摘要 */
+/**
+ * 队列状态；带 steamId 查该账号，不带返回当前通道 + 所有通道摘要。
+ * 注意：查状态不能顺手创建通道，否则打开一次健康页就会凭空多出隐藏窗口。
+ */
 function queueStats(steamId, role = 'read') {
-  const stats = channelFor(steamId, role).stats();
+  const id = steamId ? String(steamId) : '';
+  const r = role === 'write' ? 'write' : 'read';
+  const ch = channels.get(`${id}|${r}`);
+  const stats = ch
+    ? ch.stats()
+    : {
+        partition: session.partitionFor(id),
+        role: r,
+        steamId: id,
+        state: 'none',
+        busy: false,
+        queued: 0,
+        current: null,
+        currentMs: 0,
+        idleMs: 0,
+      };
   stats.channels = [...channels.values()].map((c) => ({
     partition: c.partition,
     role: c.role,
@@ -931,6 +976,7 @@ function queueStats(steamId, role = 'read') {
     busy: c.busy,
     queued: c.queue.length,
   }));
+  stats.maxChannels = MAX_CHANNELS;
   return stats;
 }
 
@@ -946,9 +992,11 @@ module.exports = {
   ensure,
   pageSessionInfo,
   queueStats,
+  destroyIdleAll,
   looksLikeLogin,
   extractSteamId,
   get lastError() {
-    return channelFor('').lastError;
+    const ch = channels.get('|read');
+    return ch ? ch.lastError : null;
   },
 };

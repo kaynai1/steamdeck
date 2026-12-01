@@ -14,6 +14,15 @@ const logger = require('./logger');
 
 const SECRET_KEYS = new Set(['apiKey', 'steamApiKey', 'password', 'token', 'ssfn']);
 
+/** 任何诊断区块取数失败都不能让整个诊断包导不出来 */
+function safeJson(fn) {
+  try {
+    return JSON.stringify(fn(), null, 2);
+  } catch (err) {
+    return `(读取失败：${(err && err.message) || err})`;
+  }
+}
+
 function redactSettings() {
   const s = store.getSettings();
   const out = {};
@@ -56,6 +65,21 @@ async function exportBundle(win, payload = {}) {
     '',
     '== 界面最近操作 ==',
     uiLogs.length ? uiLogs.join('\n') : '(无)',
+    '',
+    '== 网络指标（最近 1 小时）==',
+    safeJson(() => require('./net/metrics').snapshot()),
+    '',
+    '== 限速桶 ==',
+    safeJson(() => require('./net/limiter').snapshot()),
+    '',
+    '== 熔断状态 ==',
+    safeJson(() => require('./net/circuit').circuit.snapshot()),
+    '',
+    '== 备用接口 ==',
+    safeJson(() => require('./net/endpoints').snapshot()),
+    '',
+    '== 会话通道 ==',
+    safeJson(() => require('./steamBridge').queueStats()),
     '',
     '== 运行日志 ==',
     logger.tail(3) || '(无)',

@@ -12,6 +12,7 @@ const {
   nativeImage,
   clipboard,
   screen,
+  powerMonitor,
 } = require('electron');
 
 // 关闭 GPU 合成：部分 Windows 机器 + 远程桌面/缩放场景下，
@@ -49,6 +50,9 @@ const priceHistory = require('./main/priceHistory');
 const storeWatch = require('./main/storeWatch');
 const ai = require('./main/ai');
 const ingest = require('./main/ingest');
+const netCircuit = require('./main/net/circuit');
+const netEndpoints = require('./main/net/endpoints');
+const backupDaily = require('./main/backupDaily');
 
 // 主进程兜底：至少把原因写进日志，别让软件毫无痕迹地消失
 let fatalLogged = 0;
@@ -222,11 +226,33 @@ function createWindow() {
     });
   }
 
-  // 外链一律走系统浏览器，禁止在应用内跳走
+  // 外链一律走系统浏览器，禁止在应用内跳走；协议也在这里校验，
+  // 防止被注入的页面用 file:// 或自定义协议唤起系统程序。
   win.webContents.setWindowOpenHandler(({ url }) => {
-    shell.openExternal(url);
+    openExternalSafe(url);
     return { action: 'deny' };
   });
+
+  // 主窗口不应该自己导航到外部站点：只允许应用自己的页面
+  win.webContents.on('will-navigate', (event, url) => {
+    const target = String(url || '');
+    const appOrigin = String(win.webContents.getURL() || '').split('/').slice(0, 3).join('/');
+    const sameApp =
+      (target.startsWith('file://') && /\/renderer\//.test(target)) ||
+      (appOrigin.startsWith('http') && target.startsWith(`${appOrigin}/`));
+    if (sameApp) return;
+    event.preventDefault();
+    openExternalSafe(target);
+  });
+
+  // 渲染层不需要摄像头/麦克风/定位等权限，一律拒绝；
+  // 剪贴板写入由 preload 的 IPC 完成，不依赖网页权限。
+  try {
+    win.webContents.session.setPermissionRequestHandler((_wc, permission, callback) => {
+      // 渲染层只用到剪贴板（复制连接码、读取剪贴板里的链接），其余一律拒绝
+      callback(permission === 'clipboard-read' || permission === 'clipboard-sanitized-write');
+    });
+  } catch { /* 旧版本 Electron 没有此 API 时忽略 */ }
 
   // 关闭按钮 → 隐藏到系统托盘；真正退出走托盘菜单或 before-quit
   win.on('close', (e) => {
@@ -339,8 +365,49 @@ if (!gotSingleLock) {
   app.on('second-instance', () => showMainWindow());
 }
 
+/* ---------------------------- 网络层配置与安全 ---------------------------- */
+
+/** 把设置页保存的限速参数应用到令牌桶（启动时与保存后各调一次） */
+function applyNetLimits() {
+  try {
+    const limits = store.getSettings().netLimits;
+    if (limits && typeof limits === 'object') {
+      require('./main/net/limiter').setConfig(limits);
+    }
+  } catch (err) {
+    logger.warn('应用限速设置失败', { message: err && err.message });
+  }
+}
+
+/** 只允许 https / http / steam 协议交给系统浏览器 */
+function isSafeExternalUrl(raw) {
+  try {
+    const u = new URL(String(raw || ''));
+    return u.protocol === 'https:' || u.protocol === 'http:' || u.protocol === 'steam:';
+  } catch {
+    return false;
+  }
+}
+
+function openExternalSafe(raw) {
+  if (!isSafeExternalUrl(raw)) {
+    logger.warn('已拦截不安全的外链协议', { url: String(raw || '').slice(0, 120) });
+    return false;
+  }
+  shell.openExternal(String(raw)).catch(() => {});
+  return true;
+}
+
+// 证书错误不静默放行：代理 / 杀软做 TLS 中间人时明确记录，避免把风险当正常
+app.on('certificate-error', (event, _wc, url, error, _cert, callback) => {
+  event.preventDefault();
+  logger.warn('证书校验失败，已拒绝连接', { url: String(url || '').slice(0, 200), error: String(error || '') });
+  callback(false);
+});
+
 app.on('before-quit', () => {
   quitting = true;
+  try { backupDaily.stop(); } catch { /* ignore */ }
   try {
     require('./main/qqbot').stopGateway();
   } catch {
@@ -351,6 +418,8 @@ app.on('before-quit', () => {
 app.whenReady().then(() => {
   store.init(app.getPath('userData'));
   logger.init(app.getPath('userData'));
+  applyNetLimits();
+  backupDaily.start(app.getPath('userData'));
   require('./main/costs').init(app.getPath('userData'));
   require('./main/invWatch').init(app.getPath('userData'));
   require('./main/risk').init(app.getPath('userData'));
@@ -370,6 +439,18 @@ app.whenReady().then(() => {
   backup.init(app.getPath('userData'));
   errors.init(app.getPath('userData'));
   logger.info('应用启动', { version: app.getVersion(), platform: process.platform });
+
+  // 系统从睡眠恢复 / 解锁后，隐藏窗口里的页面可能已经半死：
+  // 主动回收空闲通道，下一次请求会重建；顺便重新确认一次登录态。
+  try {
+    powerMonitor.on('resume', () => {
+      try {
+        const closed = bridge.destroyIdleAll();
+        logger.info('系统唤醒，回收会话通道', { closed });
+      } catch { /* ignore */ }
+      setTimeout(() => sessionWatch.checkOnce({ force: true }).catch(() => {}), 3000);
+    });
+  } catch { /* 平台不支持时忽略 */ }
 
   // Windows 的 Toast 通知要 AppUserModelID 对得上，否则点了没反应/不显示
   try {
@@ -528,7 +609,7 @@ ipcMain.handle('app:info', wrap(async () => ({
 
 ipcMain.handle('app:openExternal', wrap(async (url) => {
   if (!url || typeof url !== 'string') throw new Error('无效的 URL');
-  if (!/^steam:\/\/|https?:\/\//i.test(url)) throw new Error('不允许打开此协议');
+  if (!isSafeExternalUrl(url)) throw new Error('不允许打开此协议');
   await shell.openExternal(url);
   return true;
 }));
@@ -778,7 +859,38 @@ ipcMain.handle('net:stats', wrap(async () => ({
   limiter: require('./main/net/limiter').snapshot(),
   metrics: require('./main/net/metrics').snapshot(),
   bridge: require('./main/steamBridge').queueStats(),
+  circuit: netCircuit.circuit.snapshot(),
+  endpoints: netEndpoints.snapshot(),
 })));
+
+/**
+ * 设置页调整限速参数：只接受四类已知桶，速率限制在 5–240 次/分。
+ * 保存后立即生效，不需要重启。
+ */
+ipcMain.handle('net:setLimits', wrap(async (patch) => {
+  const allowed = ['price', 'orderbook', 'history', 'community'];
+  const clean = {};
+  for (const kind of allowed) {
+    const row = patch && patch[kind];
+    if (!row || typeof row !== 'object') continue;
+    const rate = Math.round(Number(row.ratePerMin));
+    const burst = Math.round(Number(row.burst));
+    if (Number.isFinite(rate) && rate > 0) {
+      clean[kind] = {
+        ratePerMin: Math.max(5, Math.min(240, rate)),
+        burst: Number.isFinite(burst) && burst > 0 ? Math.max(1, Math.min(60, burst)) : undefined,
+      };
+      if (clean[kind].burst === undefined) delete clean[kind].burst;
+    }
+  }
+  if (!Object.keys(clean).length) throw new Error('没有有效的限速参数');
+  const prev = store.getSettings().netLimits || {};
+  const next = { ...prev, ...clean };
+  store.setSettings({ netLimits: next });
+  require('./main/net/limiter').setConfig(next);
+  logger.info('限速参数已更新', next);
+  return require('./main/net/limiter').snapshot();
+}));
 ipcMain.handle('net:probe', wrap(async (steamId) => {
   const id = steamId || (await session.currentSteamId());
   return require('./main/net/probe').run(id);

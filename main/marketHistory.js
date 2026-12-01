@@ -16,6 +16,7 @@
  */
 
 const session = require('./session');
+const client = require('./net/client');
 const imageProxy = require('./imageProxy');
 const archive = require('./archive');
 
@@ -173,14 +174,24 @@ async function myHistory(opts = {}) {
     u.searchParams.set('cc', 'CN');
     u.searchParams.set('l', 'schinese');
 
-    const res = await session.authFetch(u.toString(), {
-      headers: { Accept: 'application/json, text/plain, */*' },
-    });
-    if (res.status === 401 || res.status === 403) {
-      throw err('E_STEAM_LOGIN', 'Steam 登录已过期，请重新登录后再看成交历史');
-    }
-    if (res.status === 429) {
-      throw err('E_STEAM_LIMIT', 'Steam 暂时限流了，过几分钟再打开就能读到');
+    let res;
+    try {
+      res = await client.accountFetch(steamId, u.toString(), {
+        label: 'market.historyRender',
+        limit: 'community',
+        priority: 'background',
+        retries: 1,
+        timeoutMs: 20000,
+        headers: { Accept: 'application/json, text/plain, */*' },
+      });
+    } catch (e) {
+      if (e && (e.code === 'E_AUTH' || e.status === 401 || e.status === 403)) {
+        throw err('E_STEAM_LOGIN', 'Steam 登录已过期，请重新登录后再看成交历史');
+      }
+      if (e && e.code === 'E_RATE_LIMIT') {
+        throw err('E_STEAM_LIMIT', 'Steam 暂时限流了，过几分钟再打开就能读到');
+      }
+      throw err('E_STEAM_NET', `读取成交历史失败：${(e && e.message) || '网络错误'}`);
     }
     if (!res.ok) throw err('E_STEAM_HTTP', `Steam 返回 HTTP ${res.status}`);
 

@@ -13,7 +13,7 @@
  *   · 落到别的站（Alienware、SteelSeries 等）的，只能把地址交给用户去领，
  *     这里不冒充能自动完成。
  *
- * 浏览器会话复用主程序的 persist:steam 分区（session.authFetch），
+ * 浏览器会话复用当前账号的分区（net/client 的 publicFetch 默认带分区），
  * 所以只要软件里登录过 Steam，就有登录态。
  */
 
@@ -53,9 +53,12 @@ async function status() {
 }
 
 async function storeGet(url) {
-  return session.authFetch(url, {
+  return client.publicFetch(url, {
+    label: 'store.claim.page',
+    priority: 'background',
+    retries: 1,
+    timeoutMs: 25000,
     headers: { 'Accept-Language': 'zh-CN,zh;q=0.9', Accept: 'text/html' },
-    signal: AbortSignal.timeout(25000),
   });
 }
 
@@ -122,8 +125,11 @@ async function claim(item) {
     subid: pkg[1],
   });
 
-  const post = await session.authFetch('https://store.steampowered.com/checkout/addfreelicense', {
+  const post = await client.publicFetch('https://store.steampowered.com/checkout/addfreelicense', {
+    label: 'store.claim.add',
     method: 'POST',
+    retries: 0,
+    timeoutMs: 25000,
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
       Accept: 'application/json, text/plain, */*',
@@ -131,7 +137,6 @@ async function claim(item) {
       'X-Requested-With': 'XMLHttpRequest',
     },
     body: body.toString(),
-    signal: AbortSignal.timeout(25000),
   });
 
   await sleep(300);

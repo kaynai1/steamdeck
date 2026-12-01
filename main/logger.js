@@ -71,6 +71,19 @@ function prune() {
   } catch { /* ignore */ }
 }
 
+/** 最后一道防线：即使调用方不小心把凭据放进了 meta，也不落盘 */
+const SECRET_PATTERNS = [
+  /(steamLoginSecure|sessionid|steamRememberLogin|ssfn\d*|Authorization|Bearer|api[_-]?key|identity[_-]?secret)(["'\s:=]+)[^"'\s,;&}]+/gi,
+];
+
+function scrub(text) {
+  let out = String(text || '');
+  for (const re of SECRET_PATTERNS) {
+    out = out.replace(re, (_m, key, sep) => `${key}${sep}（已隐藏）`);
+  }
+  return out;
+}
+
 function write(level, msg, meta) {
   if (!dir) return;
   let line = `[${new Date().toISOString()}] ${String(level).toUpperCase()} ${msg}`;
@@ -81,6 +94,7 @@ function write(level, msg, meta) {
       /* 忽略无法序列化的附加信息 */
     }
   }
+  line = scrub(line);
   try {
     const target = fileFor(new Date());
     rotateIfNeeded(target);

@@ -9,6 +9,7 @@
  */
 
 const session = require('./session');
+const client = require('./net/client');
 const store = require('./store');
 const logger = require('./logger');
 const { queryStorePrice } = require('./storeSearch');
@@ -36,13 +37,16 @@ async function list() {
   const url = `https://store.steampowered.com/wishlist/profiles/${encodeURIComponent(sid)}/wishlistdata/?p=0`;
   let res;
   try {
-    res = await session.authFetch(url, {
+    res = await client.accountFetch(sid, url, {
+      label: 'store.wishlist',
+      priority: 'background',
+      retries: 1,
+      timeoutMs: 15000,
       headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-      signal: AbortSignal.timeout(15000),
     });
   } catch (e) {
     throw Object.assign(new Error(`读取愿望单失败：${(e && e.message) || 'timeout'}`), {
-      code: 'E_NET',
+      code: (e && e.code) || 'E_NET',
     });
   }
   if (!res.ok) {

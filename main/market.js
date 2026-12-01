@@ -2,12 +2,9 @@
 
 const { EventEmitter } = require('events');
 const store = require('./store');
-const session = require('./session');
-const bridge = require('./steamBridge');
 const archive = require('./archive');
-const limiter = require('./net/limiter');
-const metrics = require('./net/metrics');
 const client = require('./net/client');
+const endpoints = require('./net/endpoints');
 
 const emitter = new EventEmitter();
 
@@ -35,25 +32,6 @@ function queueStats() {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
-}
-
-/** 记录接口指标，不改变原有返回值/异常 */
-async function track(label, fn) {
-  const startedAt = Date.now();
-  try {
-    const result = await fn();
-    metrics.record(label, { ok: true, ms: Date.now() - startedAt });
-    return result;
-  } catch (err) {
-    metrics.record(label, {
-      ok: false,
-      code: (err && err.code) || 'E_UNKNOWN',
-      message: err && err.message,
-      status: err && err.status,
-      ms: Date.now() - startedAt,
-    });
-    throw err;
-  }
 }
 
 /** 解析 "¥ 1,286.00" / "$1,286.00" 之类的字符串为数字 */
@@ -117,69 +95,25 @@ async function fetchPriceOverviewInner(appId, hashName, opts = {}) {
 
   /**
    * ★ priceoverview 是公开接口，不需要登录 ★
-   * 之前所有查价都强制走 bridge（隐藏浏览器窗口）：
-   *   - 窗口没起来 / 社区首页被墙时，整批查价直接失败；
-   *   - 每查一次都要过一次 executeJavaScript，慢且容易被串行队列拖住。
-   * 实测直连（带 UA + Referer + 人民币 currency）稳定返回 200，
-   * 所以现在先直连，直连失败才回落到页面通道。
+   * 走 Electron 的 net.fetch（Chromium 网络栈 + 登录分区），
+   * 设置里的 loginProxy 才会对查价生效；Node 的全局 fetch 不走代理。
+   * 限速、429 处罚、熔断、指标和重试统一由 net/client 负责。
    */
-  const directInit = {
+  const res = await client.publicFetch(url.toString(), {
+    label: 'market.price',
+    limit: 'price',
+    priority: opts.priority,
+    steamId: opts.steamId,
+    retries: opts.retries ?? 1,
+    timeoutMs: 8000,
     headers: {
       'User-Agent': PRICE_UA,
       Accept: 'application/json, text/plain, */*',
       'Accept-Language': 'zh-CN,zh;q=0.9',
       Referer: `https://steamcommunity.com/market/listings/${appId}/${encodeURIComponent(hashName)}`,
     },
-  };
+  });
 
-  let res = null;
-  let directErr = null;
-
-  // 所有实际出站的查价都要经过全局令牌桶，避免各模块各自把 Steam 打成 429
-  await limiter.acquire('price', opts.priority);
-  try {
-    // 超时从真正发出请求时开始算，不能包含排队等令牌的时间。
-    // 走 Electron 的 net.fetch（Chromium 网络栈 + 登录分区），
-    // 设置里的 loginProxy 才会对查价生效；Node 的全局 fetch 不走代理。
-    res = await client.steamFetch(url.toString(), {
-      ...directInit,
-      signal: AbortSignal.timeout(8000),
-    });
-  } catch (err) {
-    directErr = err;
-  }
-
-  if (!res || !res.ok) {
-    // 直连失败（网络/代理/401/403/5xx）→ 用社区页面通道再试一次
-    if (!res || res.status === 401 || res.status === 403 || res.status >= 500) {
-      try {
-        await limiter.acquire('price', opts.priority);
-        res = await bridge.communityFetch(url.toString(), {
-          headers: { Accept: 'application/json, text/plain, */*' },
-        });
-        directErr = null;
-      } catch (err) {
-        if (!res) throw Object.assign(new Error(`查价请求失败：${err.message}`), { code: 'E_NET', appId });
-      }
-    }
-  }
-
-  if (!res) {
-    throw Object.assign(new Error(`查价请求失败：${(directErr && directErr.message) || '无响应'}`), {
-      code: 'E_NET',
-      appId,
-    });
-  }
-
-  if (res.status === 429) {
-    limiter.penalize('price');
-    throw Object.assign(new Error('查价被限流（429）'), {
-      code: 'E_RATE_LIMIT',
-      retryable: true,
-      appId,
-      status: 429,
-    });
-  }
   if (!res.ok) {
     throw Object.assign(new Error(`查价接口返回 ${res.status}`), { code: 'E_HTTP', appId, status: res.status });
   }
@@ -194,7 +128,7 @@ async function fetchPriceOverviewInner(appId, hashName, opts = {}) {
 }
 
 async function fetchPriceOverview(appId, hashName, opts = {}) {
-  return track('quote.price', () => fetchPriceOverviewInner(appId, hashName, opts));
+  return fetchPriceOverviewInner(appId, hashName, opts);
 }
 
 /**
@@ -211,7 +145,7 @@ const ORDERBOOK_TTL = 10 * 60 * 1000;
 const orderBookCache = new Map();
 
 async function orderBookOne(appId, hashName, opts = {}) {
-  return track('quote.orderbook', () => orderBookOneInner(appId, hashName, opts));
+  return orderBookOneInner(appId, hashName, opts);
 }
 
 async function orderBookOneInner(appId, hashName, opts = {}) {
@@ -225,20 +159,20 @@ async function orderBookOneInner(appId, hashName, opts = {}) {
     try {
       const qp = encodeURIComponent(JSON.stringify([Number(cand), hashName]));
       const url = `https://steamcommunity.com/market/orderbook?q=Load&qp=${qp}`;
-      await limiter.acquire('orderbook', opts.priority);
-      const res = await bridge.communityFetch(url, { headers: { Accept: 'application/json' } });
-      if (res.status === 429) {
-        limiter.penalize('orderbook');
-        throw Object.assign(new Error('订单簿被限流（429）'), {
-          code: 'E_RATE_LIMIT',
-          retryable: true,
-          status: 429,
-        });
-      }
+      const res = await client.communityGet(url, {
+        label: 'market.orderbook',
+        limit: 'orderbook',
+        priority: opts.priority,
+        steamId: opts.steamId,
+        role: 'read',
+        retries: 1,
+        timeoutMs: 12000,
+        headers: { Accept: 'application/json' },
+      });
       if (!res.ok) throw Object.assign(new Error(`订单簿返回 ${res.status}`), { code: 'E_HTTP' });
       const json = await res.json();
       const d = json && json.data && json.data.data;
-      if (!d) continue;
+      if (!d) throw Object.assign(new Error('订单簿返回为空'), { code: 'E_NO_DATA' });
       const out = {
         appId: Number(cand),
         marketHashName: hashName,
@@ -247,12 +181,23 @@ async function orderBookOneInner(appId, hashName, opts = {}) {
         buyCount: Number(d.cBuyOrders) || 0,
         sell: Number(d.amtMinSellOrder) > 0 ? Number(d.amtMinSellOrder) / 100 : 0,
         sellCount: Number(d.cSellOrders) || 0,
+        source: 'orderbook',
         at: Date.now(),
       };
       orderBookCache.set(key, out);
       return out;
     } catch (err) {
       lastErr = err;
+      // 主接口失败时尝试订单簿直方图（需要 item_nameid，多一次页面请求）
+      const alt = await endpoints.orderbookFallback(
+        { appId: cand, hashName },
+        { priority: opts.priority }
+      );
+      if (alt && (alt.sell > 0 || alt.buy > 0)) {
+        const out = { ...alt, marketHashName: hashName, at: Date.now() };
+        orderBookCache.set(key, out);
+        return out;
+      }
     }
   }
   throw Object.assign(new Error((lastErr && lastErr.message) || '读取求购价失败'), {
@@ -282,7 +227,7 @@ function parseHistoryDate(str) {
 }
 
 async function priceHistory(appId, hashName, opts = {}) {
-  return track('quote.history', () => priceHistoryInner(appId, hashName, opts));
+  return priceHistoryInner(appId, hashName, opts);
 }
 
 async function priceHistoryInner(appId, hashName, opts = {}) {
@@ -299,23 +244,28 @@ async function priceHistoryInner(appId, hashName, opts = {}) {
     url.searchParams.set('language', 'schinese');
 
     let res;
-    await limiter.acquire('history', opts.priority);
     try {
-      res = await bridge.communityFetch(url.toString(), {
+      res = await client.communityGet(url.toString(), {
+        label: 'market.pricehistory',
+        limit: 'history',
+        priority: opts.priority,
+        steamId: opts.steamId,
+        role: 'read',
+        retries: 1,
+        timeoutMs: 15000,
         headers: { Accept: 'application/json, text/plain, */*' },
       });
     } catch (err) {
+      if (err.code === 'E_RATE_LIMIT') {
+        throw Object.assign(new Error('行情历史接口被限流（429），请稍后再试'), {
+          code: 'E_RATE_LIMIT',
+          status: 429,
+        });
+      }
       lastError = err;
       continue;
     }
 
-    if (res.status === 429) {
-      limiter.penalize('history');
-      throw Object.assign(new Error('行情历史接口被限流（429），请稍后再试'), {
-        code: 'E_RATE_LIMIT',
-        status: 429,
-      });
-    }
     if (!res.ok) {
       lastError = Object.assign(new Error(`历史行情接口返回 ${res.status}`), { code: 'E_HTTP' });
       continue;
@@ -419,6 +369,7 @@ async function quoteOne(appId, hashName, opts = {}) {
           lowestText: json.lowest_price || null,
           medianText: json.median_price || null,
           state: 'ok',
+          source: 'priceoverview',
           at: Date.now(),
         };
         store.setQuote(cacheKey, result);
@@ -430,6 +381,26 @@ async function quoteOne(appId, hashName, opts = {}) {
       // 限流直接抛，继续试只会撞更多墙
       if (err.code === 'E_RATE_LIMIT') throw err;
       lastError = err;
+    }
+
+    // 主接口失败 / 返回空：依次尝试备用数据源（搜索结果、挂单片段、订单簿直方图）
+    const alt = await endpoints.quoteFallbacks({ appId: cand, hashName });
+    if (alt && alt.lowest > 0) {
+      const result = {
+        marketHashName: hashName,
+        appId: cand,
+        lowest: alt.lowest,
+        median: null,
+        volume: 0,
+        lowestText: alt.lowestText || null,
+        medianText: null,
+        state: 'ok',
+        source: alt.source,
+        at: Date.now(),
+      };
+      store.setQuote(cacheKey, result);
+      archive.recordQuote(result.appId, hashName, result);
+      return result;
     }
   }
 
@@ -542,10 +513,14 @@ async function quoteMany(appId, hashNames) {
           finished = true;
         } catch (err) {
           if (err.code === 'E_RATE_LIMIT' && attempt < 3) {
-            // 全体退避：这段时间内所有 worker 都不再发请求
-            pausedUntil = Date.now() + 20000;
-            emitProgress({ message: '触发 Steam 限流，暂停 20 秒后继续…' });
-            await sleep(20000);
+            // 全体退避：这段时间内所有 worker 都不再发请求。
+            // 优先用 Steam 返回的 Retry-After，没有才用 20 秒经验值。
+            const waitMs = Math.max(5000, Number(err.retryAfterMs) || 20000);
+            pausedUntil = Date.now() + waitMs;
+            emitProgress({
+              message: `触发 Steam 限流，暂停 ${Math.ceil(waitMs / 1000)} 秒后继续…`,
+            });
+            await sleep(waitMs);
             continue;
           }
           results[i] = {

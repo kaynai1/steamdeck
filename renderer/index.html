@@ -2,8 +2,13 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8" />
+<meta
+  http-equiv="Content-Security-Policy"
+  content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: sdimg:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+/>
 <title>SteamDesk</title>
 <link rel="stylesheet" href="style.css" />
+<link rel="stylesheet" href="ios.css" />
 </head>
 <body>
 <div class="sd">
@@ -12,17 +17,21 @@
     <div class="mk">
       <svg class="brand-logo" viewBox="0 0 28 28" fill="none">
         <defs>
-          <linearGradient id="sdLogoGrad" x1="2" y1="2" x2="26" y2="26" gradientUnits="userSpaceOnUse">
-            <stop stop-color="#00A2FF"/>
-            <stop offset="0.5" stop-color="#0078D4"/>
-            <stop offset="1" stop-color="#004E98"/>
+          <linearGradient id="sdLogoGrad" x1="3" y1="1" x2="25" y2="27" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#5AC8FA"/>
+            <stop offset="0.45" stop-color="#0A84FF"/>
+            <stop offset="1" stop-color="#5856D6"/>
+          </linearGradient>
+          <linearGradient id="sdLogoShine" x1="14" y1="2" x2="14" y2="14" gradientUnits="userSpaceOnUse">
+            <stop stop-color="#FFFFFF" stop-opacity="0.28"/>
+            <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
           </linearGradient>
         </defs>
-        <rect x="2" y="2" width="24" height="24" rx="7" fill="url(#sdLogoGrad)"/>
-        <!-- 现代 Steam 极简几何连杆图标 -->
-        <circle cx="16.5" cy="11.5" r="4.2" stroke="#FFFFFF" stroke-width="2.1" fill="none"/>
-        <circle cx="9.5" cy="17.5" r="2.6" fill="#FFFFFF"/>
-        <line x1="10.8" y1="16.2" x2="13.8" y2="13.2" stroke="#FFFFFF" stroke-width="2.2" stroke-linecap="round"/>
+        <rect x="1.5" y="1.5" width="25" height="25" rx="8" fill="url(#sdLogoGrad)"/>
+        <rect x="1.5" y="1.5" width="25" height="25" rx="8" fill="url(#sdLogoShine)"/>
+        <circle cx="16.6" cy="11.4" r="4.1" stroke="#FFFFFF" stroke-width="2" fill="none"/>
+        <circle cx="9.4" cy="17.4" r="2.5" fill="#FFFFFF"/>
+        <path d="M10.8 16.1l3-3" stroke="#FFFFFF" stroke-width="2.1" stroke-linecap="round"/>
       </svg>
     </div>
     <div class="bn">SteamDesk<em id="ver">—</em></div>
@@ -890,6 +899,13 @@
       <button class="btn s" id="netProbeBtn" style="flex:1;justify-content:center">接口自检</button>
     </div>
     <div id="netHealthBox" class="net-health"><div class="nh-empty">打开设置时自动读取…</div></div>
+    <div class="net-limits" id="netLimits">
+      <div class="nl-row"><span>查价</span><input id="limPrice" type="number" min="5" max="240" /><em>次/分</em></div>
+      <div class="nl-row"><span>订单簿</span><input id="limOrderbook" type="number" min="5" max="240" /><em>次/分</em></div>
+      <div class="nl-row"><span>历史行情</span><input id="limHistory" type="number" min="5" max="240" /><em>次/分</em></div>
+      <div class="nl-row"><span>社区接口</span><input id="limCommunity" type="number" min="5" max="240" /><em>次/分</em></div>
+      <button class="btn s" id="limSave" style="justify-content:center">保存限速</button>
+    </div>
 
     <div class="set-sec">版本更新</div>
     <label class="fld"><span>启动时自动检查更新（默认从 GitHub Releases 检查）</span>

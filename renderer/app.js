@@ -13,6 +13,13 @@
 // 表现为"界面能显示但全部按钮点不动"。因此改用不冲突的局部名。
 const SD = window.api;
 
+/**
+ * 账号切换代号：每次切换递增。
+ * 异步请求返回时如果代号已经变了，说明用户切到了别的账号，
+ * 这一批数据必须丢弃，不能把上一个号的数据画到新号页面上。
+ */
+let accountEpoch = 0;
+
 const S = {
   info: null,
   settings: null,
@@ -740,6 +747,76 @@ async function loadNetHealth() {
       }))
     )
   );
+
+  const circuits = Object.entries(data.circuit || {}).filter(([, s]) => s.open || s.recentFailures);
+  box.appendChild(
+    nhBlock(
+      `熔断（${circuits.length}）`,
+      !circuits.length,
+      '没有接口处于熔断或连续失败状态。',
+      circuits.map(([key, s]) => ({
+        name: key,
+        meta: s.open ? `已暂停 ${nhMs(s.remainingMs)}` : `近期失败 ${s.recentFailures}`,
+        tone: s.open ? 'bad' : 'warn',
+        title: s.lastError || '',
+      }))
+    )
+  );
+
+  const eps = Object.entries(data.endpoints || {}).filter(([, s]) => !s.available || s.lastError);
+  box.appendChild(
+    nhBlock(
+      `备用接口（${eps.length}）`,
+      !eps.length,
+      '所有备用数据源都可用。',
+      eps.map(([id, s]) => ({
+        name: id,
+        meta: s.available ? '可用' : `冷却 ${nhMs(s.cooldownMs)}`,
+        tone: s.available ? 'ok' : 'warn',
+        title: s.lastError || '',
+      }))
+    )
+  );
+
+  // 把当前速率填进输入框（不覆盖用户正在编辑的值）
+  const limInputs = [
+    ['limPrice', 'price'],
+    ['limOrderbook', 'orderbook'],
+    ['limHistory', 'history'],
+    ['limCommunity', 'community'],
+  ];
+  for (const [id, kind] of limInputs) {
+    const input = $('#' + id);
+    const b = limiter[kind];
+    if (input && b && document.activeElement !== input) {
+      input.value = String(b.baseRatePerMin || b.ratePerMin || '');
+    }
+  }
+}
+
+async function saveNetLimits() {
+  const patch = {};
+  const map = [
+    ['limPrice', 'price'],
+    ['limOrderbook', 'orderbook'],
+    ['limHistory', 'history'],
+    ['limCommunity', 'community'],
+  ];
+  for (const [id, kind] of map) {
+    const v = Number($('#' + id)?.value);
+    if (Number.isFinite(v) && v >= 5) patch[kind] = { ratePerMin: v };
+  }
+  if (!Object.keys(patch).length) {
+    toast('请至少填写一个有效速率（5–240）', true);
+    return;
+  }
+  const r = await call(SD.net.setLimits(patch), { silent: true, noLog: true });
+  if (!r.ok) {
+    toast(r.message || '保存限速失败', true);
+    return;
+  }
+  toast('限速已生效');
+  await loadNetHealth();
 }
 
 async function runNetProbe() {
@@ -780,6 +857,7 @@ async function runNetProbe() {
 
 $('#netHealthRefresh')?.addEventListener('click', () => loadNetHealth());
 $('#netProbeBtn')?.addEventListener('click', runNetProbe);
+$('#limSave')?.addEventListener('click', saveNetLimits);
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && drawer?.classList.contains('on')) {
@@ -2804,6 +2882,7 @@ async function doSwitch(steamId) {
   }
 
   S.switching = true;
+  const epoch = ++accountEpoch;
   setSwitchState('切换中', '正在准备');
   renderAccounts();
   renderQuickAcc();
@@ -2811,6 +2890,8 @@ async function doSwitch(steamId) {
 
   const r = await call(SD.accounts.switchTo(steamId), { noLog: true });
 
+  // 切换过程中用户又点了别的账号：以最新一次为准，旧结果直接丢弃
+  if (epoch !== accountEpoch) return;
   S.switching = false;
   if (r.ok) {
     S.currentSteamId = steamId;
@@ -2961,11 +3042,14 @@ async function loadInventory(appIdOverride) {
 
   status('正在拉取库存…');
   $('#invSub').textContent = '拉取中…';
+  const epoch = accountEpoch;
   // 成本按账号存，切号后必须换一份，否则会把上一个号的盈亏标到新号上
   await loadCosts(steamId);
 
   // contextId 传 null，让后端按注册表决定（Steam 本体 753 必须是 6，不是 2）
   const r = await call(SD.inventory.fetch(steamId, appId, null), { noLog: true });
+  // 请求期间切了账号：丢弃结果，避免旧账号库存覆盖新账号页面
+  if (epoch !== accountEpoch) return;
   if (!r.ok) {
     const rawMsg = r.message || (r.error && r.error.message) || '未知错误';
     /**

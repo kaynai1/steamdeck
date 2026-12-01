@@ -10,6 +10,8 @@
   "scripts": {
     "start": "electron .",
     "dev": "electron . --dev",
+    "test": "node test/run-tests.js",
+    "test:soak": "node test/fault-injection.js --soak 500",
     "dist": "electron-builder --win nsis",
     "dist:all": "electron-builder --win nsis portable"
   },

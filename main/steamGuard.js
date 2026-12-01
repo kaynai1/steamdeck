@@ -164,6 +164,13 @@ async function link(text) {
 
 /** 从文件导入（主进程弹文件框后调用） */
 async function linkFromFile(filePath) {
+  // maFile 是几百字节的 JSON；超过 1MB 基本可以确定选错文件了
+  const st = fs.statSync(filePath);
+  if (!st.isFile() || st.size > 1024 * 1024) {
+    throw Object.assign(new Error('maFile 文件异常（不是文件或超过 1MB），请重新选择'), {
+      code: 'E_BAD_MAFILE',
+    });
+  }
   const text = fs.readFileSync(filePath, 'utf8');
   return link(text);
 }

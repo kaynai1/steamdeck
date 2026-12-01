@@ -25,6 +25,9 @@ const DEFAULTS = {
   price: { ratePerMin: 20, burst: 5 },
   orderbook: { ratePerMin: 30, burst: 8 },
   history: { ratePerMin: 10, burst: 3 },
+  // 社区页面接口（库存、挂单、确认、资料）：之前完全没限速，
+  // 多账号 + 后台巡检叠加时最容易撞 429。
+  community: { ratePerMin: 30, burst: 8 },
 };
 
 const TICK_MS = 100;
@@ -139,6 +142,27 @@ class Limiter {
     }
   }
 
+  /**
+   * 设置页调整速率：只改速率与突发上限，不清空当前桶，
+   * 避免用户一保存就把队列里的请求全部放行。
+   */
+  setConfig(config = {}) {
+    for (const [kind, cfg] of Object.entries(config || {})) {
+      const bucket = this.buckets.get(kind);
+      if (!bucket) continue;
+      const rate = Number(cfg && cfg.ratePerMin);
+      const burst = Number(cfg && cfg.burst);
+      if (Number.isFinite(rate) && rate > 0) {
+        bucket.baseRate = rate;
+        if (!bucket.recoverAt) bucket.rate = rate;
+      }
+      if (Number.isFinite(burst) && burst > 0) {
+        bucket.burst = burst;
+        bucket.tokens = Math.min(bucket.tokens, burst);
+      }
+    }
+  }
+
   snapshot() {
     const now = Date.now();
     const out = {};
@@ -166,6 +190,7 @@ module.exports = {
   limiter,
   acquire: (kind, priority) => limiter.acquire(kind, priority),
   penalize: (kind, waitMs) => limiter.penalize(kind, waitMs),
+  setConfig: (config) => limiter.setConfig(config),
   snapshot: () => limiter.snapshot(),
   DEFAULTS,
 };

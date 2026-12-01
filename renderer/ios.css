@@ -1,0 +1,671 @@
+/* ==========================================================================
+   iOS 风格外观层（加载在 style.css 之后）
+   参考项目：MeshOpt / iOS 17 系统界面
+   - 字体：SF Pro / 系统字体栈
+   - 背景：分组灰 #F2F2F7 / 纯黑 #000
+   - 卡片：白色圆角 16、柔和阴影；深色为 #1C1C1E
+   - 主色：iOS 蓝 #007AFF / 深色 #0A84FF
+   - 控件：圆角 10、分段控件、开关、sheet 抽屉
+   本文件只做视觉覆盖，不改页面结构与交互。
+   ========================================================================== */
+
+:root {
+  --bg: #000000;
+  --bg-glow: #171a20;
+  --rail: rgba(28, 28, 30, 0.72);
+  --card: #1C1C1E;
+  --card-hover: #2C2C2E;
+  --line: rgba(84, 84, 88, 0.5);
+  --line2: rgba(84, 84, 88, 0.65);
+  --text: #FFFFFF;
+  --muted: #A1A1A6;
+  --dim: #8E8E93;
+  --blue: #0A84FF;
+  --blue-hover: #409CFF;
+  --bs: rgba(10, 132, 255, 0.16);
+  --green: #30D158;
+  --amber: #FF9F0A;
+  --red: #FF453A;
+
+  --drawer-bg: rgba(28, 28, 30, 0.92);
+  --drawer-mask: rgba(0, 0, 0, 0.5);
+  --input-bg: #2C2C2E;
+  --input-border: rgba(84, 84, 88, 0.6);
+  --input-text: #FFFFFF;
+  --nav-bg-hover: rgba(120, 120, 128, 0.2);
+  --nav-active-bg: rgba(10, 132, 255, 0.18);
+  --nav-active-text: #64B5FF;
+  --nav-active-shadow: none;
+  --btn-sec-bg: rgba(120, 120, 128, 0.2);
+  --btn-sec-border: transparent;
+  --btn-sec-hover: rgba(120, 120, 128, 0.28);
+  --tbl-header-bg: transparent;
+  --tbl-hover: rgba(120, 120, 128, 0.12);
+  --toast-bg: #2C2C2E;
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.5);
+  --drawer-shadow: -20px 0 60px rgba(0, 0, 0, 0.55);
+  --badge-bg: rgba(120, 120, 128, 0.2);
+  --banner-bg: rgba(10, 132, 255, 0.14);
+  --banner-border: rgba(10, 132, 255, 0.28);
+  --banner-text: #64B5FF;
+  --scroll-thumb: rgba(120, 120, 128, 0.45);
+  --scroll-hover: rgba(120, 120, 128, 0.65);
+  --select-bg: #2C2C2E;
+  --subtle-card: #2C2C2E;
+  --axp-bg: #1C1C1E;
+}
+
+:root[data-theme="light"] {
+  --bg: #F2F2F7;
+  --bg-glow: #FFFFFF;
+  --rail: rgba(242, 242, 247, 0.82);
+  --card: #FFFFFF;
+  --card-hover: #F9F9FB;
+  --line: rgba(60, 60, 67, 0.12);
+  --line2: rgba(60, 60, 67, 0.2);
+  --text: #1C1C1E;
+  --muted: #6E6E73;
+  --dim: #8E8E93;
+  --blue: #007AFF;
+  --blue-hover: #0A84FF;
+  --bs: rgba(0, 122, 255, 0.1);
+  --green: #34C759;
+  --amber: #FF9500;
+  --red: #FF3B30;
+
+  --drawer-bg: rgba(255, 255, 255, 0.94);
+  --drawer-mask: rgba(0, 0, 0, 0.28);
+  --input-bg: #FFFFFF;
+  --input-border: rgba(60, 60, 67, 0.16);
+  --input-text: #1C1C1E;
+  --nav-bg-hover: rgba(120, 120, 128, 0.12);
+  --nav-active-bg: rgba(0, 122, 255, 0.12);
+  --nav-active-text: #007AFF;
+  --btn-sec-bg: rgba(120, 120, 128, 0.12);
+  --btn-sec-border: transparent;
+  --btn-sec-hover: rgba(120, 120, 128, 0.18);
+  --tbl-header-bg: transparent;
+  --tbl-hover: rgba(120, 120, 128, 0.08);
+  --toast-bg: #FFFFFF;
+  --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 6px 18px rgba(0, 0, 0, 0.04);
+  --drawer-shadow: -10px 0 40px rgba(0, 0, 0, 0.12);
+  --badge-bg: rgba(120, 120, 128, 0.14);
+  --banner-bg: rgba(0, 122, 255, 0.08);
+  --banner-border: rgba(0, 122, 255, 0.18);
+  --banner-text: #007AFF;
+  --scroll-thumb: rgba(120, 120, 128, 0.4);
+  --scroll-hover: rgba(120, 120, 128, 0.6);
+  --select-bg: #FFFFFF;
+  --subtle-card: #F7F7FA;
+  --axp-bg: #F2F2F7;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #F2F2F7;
+    --bg-glow: #FFFFFF;
+    --rail: rgba(242, 242, 247, 0.82);
+    --card: #FFFFFF;
+    --card-hover: #F9F9FB;
+    --line: rgba(60, 60, 67, 0.12);
+    --line2: rgba(60, 60, 67, 0.2);
+    --text: #1C1C1E;
+    --muted: #6E6E73;
+    --dim: #8E8E93;
+    --blue: #007AFF;
+    --blue-hover: #0A84FF;
+    --bs: rgba(0, 122, 255, 0.1);
+    --green: #34C759;
+    --amber: #FF9500;
+    --red: #FF3B30;
+    --drawer-bg: rgba(255, 255, 255, 0.94);
+    --drawer-mask: rgba(0, 0, 0, 0.28);
+    --input-bg: #FFFFFF;
+    --input-border: rgba(60, 60, 67, 0.16);
+    --input-text: #1C1C1E;
+    --nav-bg-hover: rgba(120, 120, 128, 0.12);
+    --nav-active-bg: rgba(0, 122, 255, 0.12);
+    --nav-active-text: #007AFF;
+    --btn-sec-bg: rgba(120, 120, 128, 0.12);
+    --btn-sec-border: transparent;
+    --btn-sec-hover: rgba(120, 120, 128, 0.18);
+    --tbl-header-bg: transparent;
+    --tbl-hover: rgba(120, 120, 128, 0.08);
+    --toast-bg: #FFFFFF;
+    --card-shadow: 0 1px 2px rgba(0, 0, 0, 0.03), 0 6px 18px rgba(0, 0, 0, 0.04);
+    --drawer-shadow: -10px 0 40px rgba(0, 0, 0, 0.12);
+    --badge-bg: rgba(120, 120, 128, 0.14);
+    --banner-bg: rgba(0, 122, 255, 0.08);
+    --banner-border: rgba(0, 122, 255, 0.18);
+    --banner-text: #007AFF;
+    --scroll-thumb: rgba(120, 120, 128, 0.4);
+    --scroll-hover: rgba(120, 120, 128, 0.6);
+    --select-bg: #FFFFFF;
+    --subtle-card: #F7F7FA;
+    --axp-bg: #F2F2F7;
+  }
+}
+
+/* ------------------------------ 基础 ------------------------------ */
+
+html,
+body {
+  background: var(--bg);
+}
+
+body,
+button,
+input,
+select,
+textarea {
+  font-family: -apple-system, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Display",
+    "Segoe UI Variable", "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  letter-spacing: -0.01em;
+}
+
+body {
+  background: radial-gradient(1000px 460px at 50% -12%, var(--bg-glow), transparent 70%), var(--bg);
+  background-attachment: fixed;
+}
+
+.sd {
+  font-size: 14px;
+}
+
+/* ------------------------------ 顶栏 ------------------------------ */
+
+.tb {
+  height: 52px;
+  padding: 0 16px;
+  gap: 12px;
+  background: var(--rail);
+  border-bottom: 0.5px solid var(--line);
+  backdrop-filter: saturate(180%) blur(20px);
+}
+
+.mk {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: none;
+}
+
+.brand-logo {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.bn {
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+}
+
+.bn em {
+  font-size: 10.5px;
+  color: var(--dim);
+}
+
+.cur {
+  height: 34px;
+  border-radius: 12px;
+  background: var(--card);
+  border: 0.5px solid var(--line);
+  padding: 0 12px 0 5px;
+}
+
+.ib {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  color: var(--muted);
+}
+
+.ib:hover {
+  background: var(--nav-bg-hover);
+  color: var(--text);
+}
+
+.wc button {
+  width: 44px;
+  height: 52px;
+}
+
+.wc .cl:hover {
+  background: var(--red) !important;
+  color: #fff !important;
+}
+
+/* ------------------------------ 侧栏 ------------------------------ */
+
+.shell {
+  grid-template-columns: 208px minmax(0, 1fr);
+}
+
+.rail {
+  background: var(--rail);
+  border-right: 0.5px solid var(--line);
+  padding: 12px 10px;
+  gap: 2px;
+  backdrop-filter: saturate(180%) blur(20px);
+}
+
+.rs {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dim);
+  padding: 12px 10px 6px;
+  letter-spacing: 0;
+}
+
+.nav {
+  height: 40px;
+  padding: 0 11px;
+  border-radius: 11px;
+  font-size: 13.5px;
+  font-weight: 500;
+  gap: 11px;
+}
+
+.nav .ico {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.8;
+}
+
+.nav.on,
+:root[data-theme="light"] .nav.on,
+:root:not([data-theme="dark"]) .nav.on {
+  background: var(--nav-active-bg);
+  color: var(--nav-active-text);
+  font-weight: 600;
+  box-shadow: none;
+}
+
+.nav .bd {
+  border-radius: 999px;
+  font-size: 10.5px;
+  padding: 2px 7px;
+}
+
+/* ------------------------------ 页头与布局 ------------------------------ */
+
+.pg {
+  padding: 20px 22px 26px;
+  gap: 16px;
+}
+
+.ph {
+  gap: 12px;
+  align-items: flex-end;
+}
+
+.ph h2 {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.6px;
+}
+
+.ph .mt {
+  font-size: 12.5px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+/* ------------------------------ 卡片 ------------------------------ */
+
+.card,
+.panel,
+.box {
+  background: var(--card);
+  border: 0.5px solid var(--line);
+  border-radius: 16px !important;
+  box-shadow: var(--card-shadow);
+  overflow: hidden;
+}
+
+.ch {
+  padding: 15px 18px 0;
+  gap: 9px;
+}
+
+.ch .t {
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.2px;
+}
+
+.ch .s {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.kpi {
+  border-radius: 16px;
+  border: 0.5px solid var(--line);
+  padding: 15px 16px;
+  background: var(--card);
+}
+
+.kpi .l {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.kpi .v {
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -0.6px;
+  margin-top: 6px;
+}
+
+.kpi .f {
+  font-size: 11.5px;
+  color: var(--dim);
+  margin-top: 5px;
+}
+
+/* ------------------------------ 按钮 ------------------------------ */
+
+.btn,
+.btnp {
+  height: 34px;
+  padding: 0 15px;
+  border-radius: 10px !important;
+  font-size: 13.5px;
+  font-weight: 600;
+  transition: transform 0.06s ease, filter 0.15s ease, background 0.15s ease;
+}
+
+.btn:active,
+.btnp:active {
+  transform: scale(0.97);
+}
+
+.btn.p,
+.btnp {
+  background: linear-gradient(180deg, #3ea2ff, var(--blue)) !important;
+  color: #fff !important;
+  border: 0 !important;
+  box-shadow: 0 4px 12px rgba(0, 122, 255, 0.28);
+}
+
+.btn.p:hover,
+.btnp:hover {
+  filter: brightness(1.05);
+}
+
+.btn.s {
+  background: var(--btn-sec-bg);
+  border: 0 !important;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.btn.s:hover {
+  background: var(--btn-sec-hover);
+}
+
+.btn.danger {
+  border-radius: 10px !important;
+}
+
+/* ------------------------------ 分段控件 / 标签 ------------------------------ */
+
+.seg,
+.tabs {
+  background: rgba(120, 120, 128, 0.12);
+  border-radius: 10px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.tab {
+  height: 28px;
+  border-radius: 8px;
+  border: 0 !important;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: transparent;
+}
+
+.tab.on {
+  background: var(--card) !important;
+  color: var(--text) !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.seg .tab.on {
+  background: var(--card) !important;
+  color: var(--text) !important;
+}
+
+.pill,
+.tag,
+.bd,
+.badge,
+.chip {
+  border-radius: 999px !important;
+}
+
+.pill {
+  height: 22px;
+  padding: 0 9px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.tag {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px !important;
+  background: var(--badge-bg);
+  border: 0;
+  font-size: 11.5px;
+}
+
+/* ------------------------------ 表格 ------------------------------ */
+
+.tr,
+.trow {
+  min-height: 50px;
+  border-top: 0.5px solid var(--line);
+}
+
+.tr.hd {
+  min-height: 34px;
+  border-top: 0;
+  background: transparent;
+}
+
+.tr.hd span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--dim);
+  text-transform: none;
+}
+
+.tr.bd:hover,
+.trow:hover {
+  background: var(--tbl-hover);
+}
+
+/* ------------------------------ 表单 ------------------------------ */
+
+.fld > span {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.fld input:not([type="checkbox"]),
+.fld select,
+select,
+input[type="text"],
+input[type="number"],
+input[type="password"],
+textarea {
+  border-radius: 10px !important;
+  border: 0.5px solid var(--input-border) !important;
+  background: var(--input-bg) !important;
+  color: var(--input-text);
+  font-size: 13.5px;
+}
+
+.fld input:not([type="checkbox"]):focus,
+.fld select:focus,
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--blue) !important;
+  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.18) !important;
+  outline: none;
+}
+
+/* iOS 开关 */
+.fld input[type="checkbox"] {
+  width: 46px;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(120, 120, 128, 0.28);
+  border: 0;
+  transition: background 0.2s ease;
+}
+
+.fld input[type="checkbox"]::before {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.25);
+  transform: translateX(0);
+  transition: transform 0.2s cubic-bezier(0.3, 1.2, 0.4, 1);
+}
+
+.fld input[type="checkbox"]:checked {
+  background: var(--green);
+}
+
+.fld input[type="checkbox"]:checked::before {
+  transform: translateX(18px);
+}
+
+/* ------------------------------ 抽屉与弹窗 ------------------------------ */
+
+.drawer {
+  width: 440px;
+  background: var(--drawer-bg) !important;
+  backdrop-filter: saturate(180%) blur(30px);
+  border-left: 0.5px solid var(--line);
+  border-top-left-radius: 20px;
+  border-bottom-left-radius: 20px;
+  box-shadow: var(--drawer-shadow);
+}
+
+/* style.css 末尾有 16px !important 的通用圆角，这里按 id 提权回 20px */
+#drawer {
+  border-top-left-radius: 20px !important;
+  border-bottom-left-radius: 20px !important;
+}
+
+.drawer-mask {
+  backdrop-filter: blur(6px);
+}
+
+.dh {
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+}
+
+.set-sec {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--dim);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.note {
+  border-radius: 12px;
+  border: 0.5px solid var(--banner-border);
+  font-size: 12px;
+}
+
+.update-box,
+.update-modal {
+  border-radius: 20px !important;
+  background: var(--card);
+  border: 0.5px solid var(--line);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.35);
+}
+
+.update-head {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+/* ------------------------------ 其它 ------------------------------ */
+
+.av,
+.av2 {
+  background: linear-gradient(135deg, #5ac8fa, #007aff);
+  color: #fff;
+}
+
+.dot {
+  box-shadow: 0 0 0 2px var(--card);
+}
+
+.empty {
+  color: var(--dim);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border: 3px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-hover);
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+.net-health .nh-block {
+  border-radius: 12px;
+  border: 0.5px solid var(--line);
+  background: var(--subtle-card);
+}
+
+.net-limits .nl-row input {
+  border-radius: 9px;
+}
+
+/* 窗口宽度较小时保持 iOS 侧栏收窄 */
+@media (max-width: 900px) {
+  .shell {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+  .rail .rs,
+  .rail .lbl,
+  .rail .bd,
+  .rf {
+    display: none;
+  }
+  .rail .nav {
+    justify-content: center;
+    padding: 0;
+  }
+}

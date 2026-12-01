@@ -3109,3 +3109,9 @@ input[type=text], input[type=number], input[type=password], select, textarea {
 .net-health .nh-warn{color:var(--amber)}
 .net-health .nh-bad{color:var(--red)}
 .net-health .nh-empty{font-size:11.5px;color:var(--dim)}
+.net-limits{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;margin:8px 0 4px}
+.net-limits .nl-row{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--muted)}
+.net-limits .nl-row span{flex:1;white-space:nowrap}
+.net-limits .nl-row input{width:58px;padding:4px 6px;border-radius:7px;border:1px solid var(--input-border);background:var(--input-bg);color:var(--input-text);font:inherit;text-align:right}
+.net-limits .nl-row em{font-style:normal;color:var(--dim)}
+.net-limits #limSave{grid-column:1/-1}
