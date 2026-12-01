@@ -29,7 +29,7 @@ Steam 多账号管理 + 游戏库识别 + 饰品行情对照 + 批量上架工�
 
 ## 二、安装
 
-需要 Node.js 18+（推荐 20+）。桌面运行时为 Electron 45（内置 Chromium 与 Node 22）。
+开发 / 构建需要 Node.js 22.12+（Electron 45 的 npm 包要求）。桌面运行时为 Electron 45（内置 Chromium 与 Node 22）。
 
 ```bash
 npm install
