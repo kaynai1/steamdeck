@@ -29,7 +29,7 @@ Steam 多账号管理 + 游戏库识别 + 饰品行情对照 + 批量上架工�
 
 ## 二、安装
 
-需要 Node.js 18+（推荐 20）。
+需要 Node.js 18+（推荐 20+）。桌面运行时为 Electron 45（内置 Chromium 与 Node 22）。
 
 ```bash
 npm install
@@ -137,10 +137,16 @@ steamdesk/
 │   ├── inventory.js        库存拉取 + 按 market_hash_name 聚合
 │   ├── market.js           行情查价队列（限速 + 缓存）
 │   ├── seller.js           构建上架计划 / 执行队列 / 下架
+│   ├── scheduler.js        后台任务统一调度（去重 + 并发上限 + 统计）
+│   ├── ipcSchema.js        IPC 参数边界与高风险通道 schema
+│   ├── net/                统一出站客户端、限速、熔断、备用接口、指标
+│   ├── steamBridge.js      隐藏会话窗口（按账号 + 读/写通道）
 │   └── license.js          授权层（自用全放行，预留收费版）
+├── test/                   单测 + 故障注入（纯 Node，不需要 Electron 二进制）
 └── renderer/
-    ├── index.html          五页骨架
-    ├── style.css           深色主题设计系统
+    ├── index.html          页面骨架
+    ├── style.css           基础样式（深/浅色）
+    ├── ios.css             iOS 17 风格外观层
     └── app.js              页面逻辑
 ```
 
@@ -206,6 +212,7 @@ steamdesk/
 | `E_AUTH` | 登录态失效 | 到「账号管理」重新网页登录 |
 | `E_BRIDGE_LOAD` | 会话窗口打不开 | 检查网络/代理；软件会自动重建窗口 |
 | `E_CIRCUIT_OPEN` | 接口连续失败被熔断 | 等 30 秒自动恢复，或查看健康页原因 |
+| `E_BAD_ARGS` | IPC 参数未通过校验 | 页面被注入或调试工具乱调；正常操作不会出现 |
 | `E_UPDATE_HASH` | 更新包校验失败 | 已删除下载文件，去 GitHub Releases 手动下载 |
 
 ### 日志与诊断
@@ -218,6 +225,7 @@ steamdesk/
 ### 数据备份
 
 - 每天自动把 `settings.json`、`cache.json`、`secrets.bin`、会话备份复制到 `backup/YYYY-MM-DD/`，保留 7 份；
+- 旧单分区迁移到每账号分区之前，会把整个 userData 目录快照到 `backup/pre-migration-<时间>/`（跳过缓存与日志，保留最近 3 份）；
 - 手动搬家仍用「设置 → 备份与恢复」，不包含加密凭证（换机器也解不开）。
 
 ---
@@ -236,6 +244,10 @@ npm start
 - `test/limiter-test.js`：令牌桶速率、优先级、429 处罚；
 - `test/circuit-test.js`：熔断阈值、半开探测、401/429 不参与熔断；
 - `test/endpoints-test.js`：备用接口解析（搜索、挂单片段、直方图）；
+- `test/inventory-fallback-test.js`：库存老接口 URL 与结构转换；
+- `test/scheduler-test.js`：后台任务去重、并发上限、超时与统计；
+- `test/ipc-schema-test.js`：外链协议、参数边界、原型污染与上架计划；
+- `test/migration-backup-test.js`：分区迁移前整目录快照与跳过目录；
 - `test/partition-test.js`：每账号分区隔离；
 - `test/bridge-smoke.js`：桥接超时、重建、A/B 账号与读写通道隔离；
 - `test/net-client-test.js`：错误归类、重试、指标、429 处罚；

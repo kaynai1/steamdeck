@@ -22,6 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const store = require('./store');
 const logger = require('./logger');
+const scheduler = require('./scheduler');
 const session = require('./session');
 const costs = require('./costs');
 const seller = require('./seller');
@@ -462,7 +463,9 @@ function start() {
   const tick = async () => {
     timer = null;
     try {
-      if (!store.getSettings().automationPaused) await runOnce();
+      if (!store.getSettings().automationPaused) {
+        await scheduler.enqueue('priceGuard', () => runOnce());
+      }
     } catch (err) {
       logger.warn('自动守价定时任务异常', { message: err && err.message });
     }

@@ -18,6 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const store = require('./store');
 const logger = require('./logger');
+const scheduler = require('./scheduler');
 const notify = require('./notify');
 const history = require('./marketHistory');
 
@@ -150,14 +151,14 @@ function reschedule() {
   if (timer) clearInterval(timer);
   timer = setInterval(() => {
     if (!options().enabled) return;
-    checkOnce().catch(() => {});
+    scheduler.enqueue('saleWatch', () => checkOnce()).catch(() => {});
   }, options().intervalMin * 60 * 1000);
 }
 
 function start() {
   if (firstTimer) clearTimeout(firstTimer);
   firstTimer = setTimeout(() => {
-    if (options().enabled) checkOnce().catch(() => {});
+    if (options().enabled) scheduler.enqueue('saleWatch', () => checkOnce()).catch(() => {});
   }, FIRST_DELAY);
   reschedule();
 }

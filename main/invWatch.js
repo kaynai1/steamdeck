@@ -16,6 +16,7 @@ const path = require('path');
 const { Notification } = require('electron');
 const store = require('./store');
 const logger = require('./logger');
+const scheduler = require('./scheduler');
 const session = require('./session');
 const accounts = require('./steamAccounts');
 const inventory = require('./inventory');
@@ -299,9 +300,10 @@ function start(opts = {}) {
   onOpen = opts.onOpen || null;
   iconPath = opts.icon || '';
   if (timer) return;
+  const run = () => scheduler.enqueue('invWatch', () => check()).catch(() => {});
   setTimeout(() => {
-    check();
-    timer = setInterval(check, CHECK_MS);
+    run();
+    timer = setInterval(run, CHECK_MS);
   }, FIRST_DELAY);
 }
 

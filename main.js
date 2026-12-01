@@ -53,6 +53,7 @@ const ingest = require('./main/ingest');
 const netCircuit = require('./main/net/circuit');
 const netEndpoints = require('./main/net/endpoints');
 const backupDaily = require('./main/backupDaily');
+const { validateArgs } = require('./main/ipcSchema');
 
 // 主进程兜底：至少把原因写进日志，别让软件毫无痕迹地消失
 let fatalLogged = 0;
@@ -553,6 +554,22 @@ const wrap = (fn) => async (event, ...args) => {
 };
 
 /**
+ * 所有 IPC 处理器的统一入口：先做参数边界与显式 schema 校验，再交给业务函数。
+ * 渲染进程被注入或调试工具乱调时，非法参数不会进入业务代码。
+ */
+function handle(channel, listener) {
+  return ipcMain.handle(channel, async (event, ...args) => {
+    const bad = validateArgs(channel, args);
+    if (bad) {
+      const message = `参数校验失败（${channel}）：${bad}`;
+      logger.warn('IPC 参数校验失败', { channel, message });
+      return { ok: false, error: { code: 'E_BAD_ARGS', message } };
+    }
+    return listener(event, ...args);
+  });
+}
+
+/**
  * 免费游戏领取结果 → 手机/QQ 推送。
  * 各平台 claim 返回结构不同，这里兼容三种形态，只统计“真正入库”的条目。
  */
@@ -596,7 +613,7 @@ const wrapEvent = (fn) => async (event, ...args) => {
 
 /* --------------------------------- 环境与配置 ------------------------------- */
 
-ipcMain.handle('app:info', wrap(async () => ({
+handle('app:info', wrap(async () => ({
   version: app.getVersion(),
   platform: process.platform,
   electron: process.versions.electron,
@@ -607,24 +624,24 @@ ipcMain.handle('app:info', wrap(async () => ({
   dev: isDev,
 })));
 
-ipcMain.handle('app:openExternal', wrap(async (url) => {
+handle('app:openExternal', wrap(async (url) => {
   if (!url || typeof url !== 'string') throw new Error('无效的 URL');
   if (!isSafeExternalUrl(url)) throw new Error('不允许打开此协议');
   await shell.openExternal(url);
   return true;
 }));
 
-ipcMain.handle('session:openMobileConf', wrap(async () => {
+handle('session:openMobileConf', wrap(async () => {
   await session.openMobileConfWindow(win);
   return true;
 }));
 
 /* ------------------------------ 手机令牌确认 ------------------------------ */
 
-ipcMain.handle('guard:status', wrap(async () => guard.status()));
+handle('guard:status', wrap(async () => guard.status()));
 
 // 导入 maFile：令牌里的 identity_secret 只在这里读一次，落盘前由 store 加密
-ipcMain.handle('guard:import', wrap(async () => {
+handle('guard:import', wrap(async () => {
   const res = await dialog.showOpenDialog(win, {
     title: '导入 Steam 手机令牌（maFile）',
     // SDA / steamguard-cli 都把 maFile 放在这个目录，直接定位过去省得用户找
@@ -642,20 +659,20 @@ ipcMain.handle('guard:import', wrap(async () => {
   return guard.linkFromFile(res.filePaths[0]);
 }));
 
-ipcMain.handle('guard:check', wrap(async () => guard.check()));
+handle('guard:check', wrap(async () => guard.check()));
 
 // 直接粘贴 maFile 的 JSON 内容（用户常常找不到导出的文件）
-ipcMain.handle('guard:importText', wrap(async (text) => {
+handle('guard:importText', wrap(async (text) => {
   if (!text || typeof text !== 'string' || text.length > 200000) {
     throw Object.assign(new Error('没有读到有效的 maFile 内容'), { code: 'E_BAD_MAFILE' });
   }
   return guard.link(text);
 }));
-ipcMain.handle('guard:unlink', wrap(async () => guard.unlink()));
-ipcMain.handle('guard:confirm', wrap(async (opts) => guard.confirmMarketListings(opts || {})));
+handle('guard:unlink', wrap(async () => guard.unlink()));
+handle('guard:confirm', wrap(async (opts) => guard.confirmMarketListings(opts || {})));
 
-ipcMain.handle('settings:get', wrap(async () => store.getSettings()));
-ipcMain.handle('settings:set', wrap(async (patch) => {
+handle('settings:get', wrap(async () => store.getSettings()));
+handle('settings:set', wrap(async (patch) => {
   const r = store.setSettings(patch);
   // 代理设置变化时立即应用到登录分区（登录窗口 / 库存 / 市场请求全部生效）
   if (patch && patch.loginProxy !== undefined) {
@@ -664,7 +681,7 @@ ipcMain.handle('settings:set', wrap(async (patch) => {
   return r;
 }));
 
-ipcMain.handle('steam:choosePath', wrap(async () => {
+handle('steam:choosePath', wrap(async () => {
   const res = await dialog.showOpenDialog(win, {
     title: '选择 Steam 安装目录',
     properties: ['openDirectory'],
@@ -677,48 +694,48 @@ ipcMain.handle('steam:choosePath', wrap(async () => {
 
 /* ---------------------------------- 账号 ---------------------------------- */
 
-ipcMain.handle('accounts:list', wrap(async () => accounts.scanAccounts()));
-ipcMain.handle('accounts:switch', wrap(async (steamIdOrName) => switcher.switchAccount(steamIdOrName)));
-ipcMain.handle('accounts:status', wrap(async () => switcher.getStatus()));
+handle('accounts:list', wrap(async () => accounts.scanAccounts()));
+handle('accounts:switch', wrap(async (steamIdOrName) => switcher.switchAccount(steamIdOrName)));
+handle('accounts:status', wrap(async () => switcher.getStatus()));
 // 界面上点账号信息直接复制（走主进程剪贴板，file:// 页面里也能用）
-ipcMain.handle('clip:write', wrap(async (text) => {
+handle('clip:write', wrap(async (text) => {
   clipboard.writeText(String(text == null ? '' : text));
   return true;
 }));
 // 头像直接读 Steam 客户端本地的 config/avatarcache，不依赖被墙的头像 CDN
-ipcMain.handle('accounts:avatars', wrap(async (ids) =>
+handle('accounts:avatars', wrap(async (ids) =>
   require('./main/steamAvatars').forIds(Array.isArray(ids) ? ids : [])));
 
 /* ---------------------------------- 游戏库 --------------------------------- */
 
-ipcMain.handle('library:scan', wrap(async (opts) => library.scanLibrary(opts || {})));
-ipcMain.handle('library:owned', wrap(async (steamId) => library.fetchOwnedGames(steamId)));
+handle('library:scan', wrap(async (opts) => library.scanLibrary(opts || {})));
+handle('library:owned', wrap(async (steamId) => library.fetchOwnedGames(steamId)));
 // 库存页"游戏"下拉：注册表 ∩ 库里已拥有的优先排序
-ipcMain.handle('library:marketApps', wrap(async (steamId) => library.marketAppsFor(steamId)));
+handle('library:marketApps', wrap(async (steamId) => library.marketAppsFor(steamId)));
 
 // 全量注册表（"全部支持的平台"用）。
 // noMarket=true 的条目由渲染层过滤掉：这些 app 实测没有社区市场库存，
 // 留在下拉里只会让用户点到必然失败的游戏。
 // 批量补中文名：游戏库里 `App 92` 这类占位名和英文名都靠它填上
-ipcMain.handle('library:names', wrap(async (appIds) =>
+handle('library:names', wrap(async (appIds) =>
   require('./main/appNames').resolveMany(appIds)));
 
 // 标题 → 中文名（每日促销 GOG/Epic 卡、免费领取卡没有 AppID，按标题解析）
-ipcMain.handle('names:titles', wrap(async (titles) =>
+handle('names:titles', wrap(async (titles) =>
   require('./main/appNames').resolveTitles(titles)));
 
-ipcMain.handle('library:registry', wrap(async () => {
+handle('library:registry', wrap(async () => {
   const dead = library.noMarketSet();
   return require('./main/appRegistry')
     .all()
     .map((a) => ({ ...a, noMarket: dead.has(Number(a.appId)) }));
 }));
 
-ipcMain.handle('ui:newWindow', wrap(async (page) => {
+handle('ui:newWindow', wrap(async (page) => {
   openAppWindow(page);
   return true;
 }));
-ipcMain.handle('ui:setZoom', wrap(async (factor) => {
+handle('ui:setZoom', wrap(async (factor) => {
   const f = Number(factor);
   if (!Number.isFinite(f)) throw new Error('缩放比例无效');
   const clamped = Math.min(1.6, Math.max(0.85, f));
@@ -737,7 +754,7 @@ ipcMain.handle('ui:setZoom', wrap(async (factor) => {
  *   3) 写入 settings.customApps 永久保存
  * 这样即使注册表没收录，用户自己填 AppID 也能拉库存、查价。
  */
-ipcMain.handle('library:resolveApp', wrap(async (appId) => {
+handle('library:resolveApp', wrap(async (appId) => {
   const id = Number(appId);
   if (!Number.isFinite(id) || id <= 0) {
     throw Object.assign(new Error('AppID 必须是正整数'), { code: 'E_BAD_APPID' });
@@ -814,28 +831,28 @@ ipcMain.handle('library:resolveApp', wrap(async (appId) => {
 
 /* ---------------------------------- 登录会话 -------------------------------- */
 
-ipcMain.handle('session:login', wrap(async (steamIdHint) => session.openLogin(steamIdHint)));
-ipcMain.handle('session:restore', wrap(async (steamId) => session.restoreSavedSession(steamId)));
-ipcMain.handle('session:state', wrap(async () => session.listSessions()));
-ipcMain.handle('session:logout', wrap(async (steamId) => session.dropSession(steamId)));
+handle('session:login', wrap(async (steamIdHint) => session.openLogin(steamIdHint)));
+handle('session:restore', wrap(async (steamId) => session.restoreSavedSession(steamId)));
+handle('session:state', wrap(async () => session.listSessions()));
+handle('session:logout', wrap(async (steamId) => session.dropSession(steamId)));
 
 // 会话自检：判断"登录了却拉不到数据"到底卡在哪一步（返回不含 Cookie 明文）
-ipcMain.handle('session:diag', wrap(async () => bridge.diagnose(await session.currentSteamId())));
-ipcMain.handle('session:bridgeRefresh', wrap(async () => bridge.refresh(null, { steamId: await session.currentSteamId() })));
-ipcMain.handle('session:bridgeShow', wrap(async () => bridge.showWindow(await session.currentSteamId())));
-ipcMain.handle('session:bridgeHide', wrap(async () => bridge.hideWindow(await session.currentSteamId())));
+handle('session:diag', wrap(async () => bridge.diagnose(await session.currentSteamId())));
+handle('session:bridgeRefresh', wrap(async () => bridge.refresh(null, { steamId: await session.currentSteamId() })));
+handle('session:bridgeShow', wrap(async () => bridge.showWindow(await session.currentSteamId())));
+handle('session:bridgeHide', wrap(async () => bridge.hideWindow(await session.currentSteamId())));
 
 /* ---------------------------------- 库存 ---------------------------------- */
 
-ipcMain.handle('inventory:fetch', wrap(async (steamId, appId, contextId) =>
+handle('inventory:fetch', wrap(async (steamId, appId, contextId) =>
   inventory.fetchInventory(steamId, appId, contextId)));
 
 // 自动探测：这个账号在哪些游戏里真的有物品（不靠猜，直接问 Steam）
-ipcMain.handle('inventory:discover', wrap(async (steamId, appIds, opts) =>
+handle('inventory:discover', wrap(async (steamId, appIds, opts) =>
   inventory.discoverApps(steamId, appIds, opts || {})));
 
 // 一次拉多个游戏的库存并汇总（"所有支持交易市场的游戏都能拉"）
-ipcMain.handle('inventory:fetchMany', wrap(async (steamId, appIds, opts) => {
+handle('inventory:fetchMany', wrap(async (steamId, appIds, opts) => {
   const list = Array.isArray(appIds) ? appIds : [];
   const ok = [];
   const failed = [];
@@ -852,22 +869,23 @@ ipcMain.handle('inventory:fetchMany', wrap(async (steamId, appIds, opts) => {
 
 /* ---------------------------------- 行情 ---------------------------------- */
 
-ipcMain.handle('market:quote', wrap(async (appId, hashNames) => market.quoteMany(appId, hashNames)));
-ipcMain.handle('market:quoteOne', wrap(async (appId, hashName) => market.quoteOne(appId, hashName)));
-ipcMain.handle('market:stats', wrap(async () => market.queueStats()));
-ipcMain.handle('net:stats', wrap(async () => ({
+handle('market:quote', wrap(async (appId, hashNames) => market.quoteMany(appId, hashNames)));
+handle('market:quoteOne', wrap(async (appId, hashName) => market.quoteOne(appId, hashName)));
+handle('market:stats', wrap(async () => market.queueStats()));
+handle('net:stats', wrap(async () => ({
   limiter: require('./main/net/limiter').snapshot(),
   metrics: require('./main/net/metrics').snapshot(),
   bridge: require('./main/steamBridge').queueStats(),
   circuit: netCircuit.circuit.snapshot(),
   endpoints: netEndpoints.snapshot(),
+  scheduler: require('./main/scheduler').snapshot(),
 })));
 
 /**
  * 设置页调整限速参数：只接受四类已知桶，速率限制在 5–240 次/分。
  * 保存后立即生效，不需要重启。
  */
-ipcMain.handle('net:setLimits', wrap(async (patch) => {
+handle('net:setLimits', wrap(async (patch) => {
   const allowed = ['price', 'orderbook', 'history', 'community'];
   const clean = {};
   for (const kind of allowed) {
@@ -891,21 +909,21 @@ ipcMain.handle('net:setLimits', wrap(async (patch) => {
   logger.info('限速参数已更新', next);
   return require('./main/net/limiter').snapshot();
 }));
-ipcMain.handle('net:probe', wrap(async (steamId) => {
+handle('net:probe', wrap(async (steamId) => {
   const id = steamId || (await session.currentSteamId());
   return require('./main/net/probe').run(id);
 }));
 // 当前网页登录账号在 Steam 市场上的全部买卖记录（含用其它方式成交的）
-ipcMain.handle('market:myHistory', wrap(async (force) =>
+handle('market:myHistory', wrap(async (force) =>
   require('./main/marketHistory').myHistory({ force: !!force })));
-ipcMain.handle('market:history', wrap(async (appId, hashName) => market.priceHistory(appId, hashName)));
+handle('market:history', wrap(async (appId, hashName) => market.priceHistory(appId, hashName)));
 
 /**
  * 单件物品的「实时 Steam 官方行情」：
  * 历史成交（中位价 + 日成交量）+ 当前在售底价/成交量。
  * 两者互相独立，历史失败不影响当前价，反之亦然。
  */
-ipcMain.handle(
+handle(
   'market:detail',
   wrap(async (appId, hashName) => {
     const [history, quote] = await Promise.all([
@@ -926,11 +944,11 @@ ipcMain.handle(
 
 /* ---------------------------------- 上架 ---------------------------------- */
 
-ipcMain.handle('sell:plan', wrap(async (payload) => seller.buildPlan(payload)));
-ipcMain.handle('sell:run', wrap(async (payload) => seller.runQueue(payload)));
-ipcMain.handle('sell:cancel', wrap(async () => seller.cancel()));
-ipcMain.handle('sell:listings', wrap(async (steamId, appId) => seller.fetchMyListings(steamId, appId)));
-ipcMain.handle('sell:remove', wrap(async (steamId, listingId) => seller.removeListing(steamId, listingId)));
+handle('sell:plan', wrap(async (payload) => seller.buildPlan(payload)));
+handle('sell:run', wrap(async (payload) => seller.runQueue(payload)));
+handle('sell:cancel', wrap(async () => seller.cancel()));
+handle('sell:listings', wrap(async (steamId, appId) => seller.fetchMyListings(steamId, appId)));
+handle('sell:remove', wrap(async (steamId, listingId) => seller.removeListing(steamId, listingId)));
 
 /* ------------------------------- 事件推送 -------------------------------- */
 
@@ -948,24 +966,24 @@ updater.events.on('dl-progress', (p) => {
 
 /* ------------------------------ 免费游戏领取 ------------------------------ */
 
-ipcMain.handle('free:list', wrap(async (force) => require('./main/freeGames').list(!!force)));
+handle('free:list', wrap(async (force) => require('./main/freeGames').list(!!force)));
 
 /* ---------------------------- 价格提醒 / 诊断包 ---------------------------- */
 
-ipcMain.handle('health:check', wrap(async () => require('./main/health').check()));
-ipcMain.handle('watch:state', wrap(async () => require('./main/invWatch').getState()));
-ipcMain.handle('watch:run', wrap(async (force) => require('./main/invWatch').runOnce({ force: !!force })));
-ipcMain.handle('watch:setEnabled', wrap(async (on) => require('./main/invWatch').setEnabled(on)));
-ipcMain.handle('costs:list', wrap(async (sid) => require('./main/costs').list(sid)));
-ipcMain.handle('costs:set', wrap(async (p) =>
+handle('health:check', wrap(async () => require('./main/health').check()));
+handle('watch:state', wrap(async () => require('./main/invWatch').getState()));
+handle('watch:run', wrap(async (force) => require('./main/invWatch').runOnce({ force: !!force })));
+handle('watch:setEnabled', wrap(async (on) => require('./main/invWatch').setEnabled(on)));
+handle('costs:list', wrap(async (sid) => require('./main/costs').list(sid)));
+handle('costs:set', wrap(async (p) =>
   require('./main/costs').set(p && p.steamId, p && p.marketHashName, p && p.cost)));
-ipcMain.handle('costs:remove', wrap(async (p) =>
+handle('costs:remove', wrap(async (p) =>
   require('./main/costs').remove(p && p.steamId, p && p.marketHashName)));
-ipcMain.handle('costs:clear', wrap(async (sid) => require('./main/costs').clear(sid)));
-ipcMain.handle('costs:bulkSet', wrap(async (p) =>
+handle('costs:clear', wrap(async (sid) => require('./main/costs').clear(sid)));
+handle('costs:bulkSet', wrap(async (p) =>
   require('./main/costs').bulkSet(p && p.steamId, p && p.map, !!(p && p.overwrite))));
-ipcMain.handle('costs:overview', wrap(async (sid) => require('./main/costs').overview(sid)));
-ipcMain.handle('costs:importCsv', wrap(async (p) => {
+handle('costs:overview', wrap(async (sid) => require('./main/costs').overview(sid)));
+handle('costs:importCsv', wrap(async (p) => {
   const costs = require('./main/costs');
   const pick = await dialog.showOpenDialog(win || undefined, {
     title: '导入成本 CSV（两列：market_hash_name, 每件成本）',
@@ -986,20 +1004,20 @@ ipcMain.handle('costs:importCsv', wrap(async (p) => {
   logger.info('导入成本 CSV', { file: path.basename(pick.filePaths[0]), rows: n, ...r, costs: undefined });
   return { ...r, rows: n, file: path.basename(pick.filePaths[0]) };
 }));
-ipcMain.handle('risk:status', wrap(async () => require('./main/risk').status()));
+handle('risk:status', wrap(async () => require('./main/risk').status()));
 
-ipcMain.handle('restock:state', wrap(async () => require('./main/restock').getState()));
-ipcMain.handle('restock:run', wrap(async (force) =>
+handle('restock:state', wrap(async () => require('./main/restock').getState()));
+handle('restock:run', wrap(async (force) =>
   require('./main/restock').runOnce({ force: !!force })));
-ipcMain.handle('restock:setEnabled', wrap(async (on) =>
+handle('restock:setEnabled', wrap(async (on) =>
   require('./main/restock').setEnabled(on)));
 
-ipcMain.handle('pricing:suggest', wrap(async (list) =>
+handle('pricing:suggest', wrap(async (list) =>
   require('./main/pricing').suggest(list)));
 
-ipcMain.handle('reports:get', wrap(async (days) => require('./main/reports').build(days)));
-ipcMain.handle('reports:state', wrap(async () => require('./main/reports').getState()));
-ipcMain.handle('reports:export', wrap(async (days) => {
+handle('reports:get', wrap(async (days) => require('./main/reports').build(days)));
+handle('reports:state', wrap(async () => require('./main/reports').getState()));
+handle('reports:export', wrap(async (days) => {
   const reports = require('./main/reports');
   const r = await reports.build(days);
   const pick = await dialog.showSaveDialog(win || undefined, {
@@ -1013,10 +1031,10 @@ ipcMain.handle('reports:export', wrap(async (days) => {
   return { file: pick.filePath, days: r.days };
 }));
 
-ipcMain.handle('health:state', wrap(async () => require('./main/health').getState()));
-ipcMain.handle('health:setWatch', wrap(async (on) => require('./main/health').setWatch(on)));
+handle('health:state', wrap(async () => require('./main/health').getState()));
+handle('health:setWatch', wrap(async (on) => require('./main/health').setWatch(on)));
 
-ipcMain.handle('costs:exportCsv', wrap(async (sid) => {
+handle('costs:exportCsv', wrap(async (sid) => {
   const costs = require('./main/costs');
   const pick = await dialog.showSaveDialog(win || undefined, {
     title: '导出成本 CSV',
@@ -1032,21 +1050,21 @@ ipcMain.handle('costs:exportCsv', wrap(async (sid) => {
 
 /* --------------------------- 通知外发 / 阶梯降价 / 自动化 --------------------------- */
 
-ipcMain.handle('update:state', wrap(async () => updater.getState()));
-ipcMain.handle('update:check', wrap(async () => updater.check()));
-ipcMain.handle('update:open', wrap(async (url) => updater.openDownload(url)));
-ipcMain.handle('update:download', wrap(async (url) => updater.downloadUpdate(url)));
+handle('update:state', wrap(async () => updater.getState()));
+handle('update:check', wrap(async () => updater.check()));
+handle('update:open', wrap(async (url) => updater.openDownload(url)));
+handle('update:download', wrap(async (url) => updater.downloadUpdate(url)));
 
 /* 代理自动探测：设置页按钮 + 登录窗口失败时自动兜底用 */
-ipcMain.handle('net:detectProxy', wrap(async () => require('./main/proxyDetect').detectProxy()));
+handle('net:detectProxy', wrap(async () => require('./main/proxyDetect').detectProxy()));
 
 /* Steam 挂卡（卡牌掉落进度）与游戏玩家/市场统计 */
-ipcMain.handle('cards:progress', wrap(async () => require('./main/cardsIdle').progress()));
-ipcMain.handle('stats:popular', wrap(async () => require('./main/gameStats').popular()));
-ipcMain.handle('stats:lookup', wrap(async (term) => require('./main/gameStats').lookup(term)));
+handle('cards:progress', wrap(async () => require('./main/cardsIdle').progress()));
+handle('stats:popular', wrap(async () => require('./main/gameStats').popular()));
+handle('stats:lookup', wrap(async (term) => require('./main/gameStats').lookup(term)));
 
-ipcMain.handle('notify:state', wrap(async () => notify.getState()));
-ipcMain.handle('notify:set', wrap(async (p = {}) => {
+handle('notify:state', wrap(async () => notify.getState()));
+handle('notify:set', wrap(async (p = {}) => {
   const patch = {};
   if (typeof p.channel === 'string') patch.notifyChannel = p.channel;
   if (typeof p.desktop === 'boolean') patch.notifyDesktop = p.desktop;
@@ -1091,18 +1109,18 @@ ipcMain.handle('notify:set', wrap(async (p = {}) => {
   }
   return notify.getState();
 }));
-ipcMain.handle('notify:test', wrap(async () => notify.test()));
-ipcMain.handle('notify:qqTargets', wrap(async () => require('./main/qqbot').listTargets()));
-ipcMain.handle('notify:qqGateway', wrap(async () => require('./main/qqbot').gatewayState()));
-ipcMain.handle('notify:qqRestart', wrap(async () => require('./main/qqbot').restartGateway()));
-ipcMain.handle('notify:qqUnbind', wrap(async (kind) => {
+handle('notify:test', wrap(async () => notify.test()));
+handle('notify:qqTargets', wrap(async () => require('./main/qqbot').listTargets()));
+handle('notify:qqGateway', wrap(async () => require('./main/qqbot').gatewayState()));
+handle('notify:qqRestart', wrap(async () => require('./main/qqbot').restartGateway()));
+handle('notify:qqUnbind', wrap(async (kind) => {
   require('./main/qqbot').unbind(kind);
   return require('./main/qqbot').bindState();
 }));
 
-ipcMain.handle('saleWatch:state', wrap(async () => saleWatch.getState()));
-ipcMain.handle('saleWatch:run', wrap(async (force) => saleWatch.checkOnce({ force: !!force })));
-ipcMain.handle('saleWatch:refresh', wrap(async () => {
+handle('saleWatch:state', wrap(async () => saleWatch.getState()));
+handle('saleWatch:run', wrap(async (force) => saleWatch.checkOnce({ force: !!force })));
+handle('saleWatch:refresh', wrap(async () => {
   saleWatch.reschedule();
   // 刚开启时先跑一次：只记录现有成交，之后的新卖出现在就能通知
   const st = saleWatch.getState();
@@ -1110,38 +1128,38 @@ ipcMain.handle('saleWatch:refresh', wrap(async () => {
   return saleWatch.getState();
 }));
 
-ipcMain.handle('ladder:state', wrap(async () => require('./main/ladder').getState()));
-ipcMain.handle('ladder:run', wrap(async (force) => require('./main/ladder').runOnce({ force: !!force })));
-ipcMain.handle('ladder:setEnabled', wrap(async (on) => require('./main/ladder').setEnabled(on)));
+handle('ladder:state', wrap(async () => require('./main/ladder').getState()));
+handle('ladder:run', wrap(async (force) => require('./main/ladder').runOnce({ force: !!force })));
+handle('ladder:setEnabled', wrap(async (on) => require('./main/ladder').setEnabled(on)));
 
 // 自动守价（被压价跟价）
-ipcMain.handle('priceGuard:state', wrap(async () => priceGuard.getState()));
-ipcMain.handle('priceGuard:run', wrap(async (force) => priceGuard.runOnce({ force: !!force })));
-ipcMain.handle('priceGuard:set', wrap(async (patch) => priceGuard.setOptions(patch || {})));
+handle('priceGuard:state', wrap(async () => priceGuard.getState()));
+handle('priceGuard:run', wrap(async (force) => priceGuard.runOnce({ force: !!force })));
+handle('priceGuard:set', wrap(async (patch) => priceGuard.setOptions(patch || {})));
 
 // 登录态预警
-ipcMain.handle('sessionWatch:state', wrap(async () => sessionWatch.getState()));
-ipcMain.handle('sessionWatch:run', wrap(async (force) => sessionWatch.checkOnce({ force: !!force })));
+handle('sessionWatch:state', wrap(async () => sessionWatch.getState()));
+handle('sessionWatch:run', wrap(async (force) => sessionWatch.checkOnce({ force: !!force })));
 
 // 交易报价提醒（Steam Web API）
-ipcMain.handle('tradeWatch:state', wrap(async () => tradeWatch.getState()));
-ipcMain.handle('tradeWatch:run', wrap(async (force) => tradeWatch.checkOnce({ force: !!force })));
-ipcMain.handle('tradeWatch:refresh', wrap(async () => {
+handle('tradeWatch:state', wrap(async () => tradeWatch.getState()));
+handle('tradeWatch:run', wrap(async (force) => tradeWatch.checkOnce({ force: !!force })));
+handle('tradeWatch:refresh', wrap(async () => {
   tradeWatch.reschedule();
   return tradeWatch.getState();
 }));
 
 // AI 助手（可选，兼容 OpenAI 接口）
-ipcMain.handle('ai:report', wrap(async (days) => ai.weeklyReport(days)));
-ipcMain.handle('ai:ask', wrap(async (question) => ai.ask(question)));
-ipcMain.handle('ai:test', wrap(async () => ai.test()));
-ipcMain.handle('ai:models', wrap(async () => ai.listModels()));
+handle('ai:report', wrap(async (days) => ai.weeklyReport(days)));
+handle('ai:ask', wrap(async (question) => ai.ask(question)));
+handle('ai:test', wrap(async () => ai.test()));
+handle('ai:models', wrap(async () => ai.listModels()));
 
 // 浏览器扩展采集入口
-ipcMain.handle('ext:state', wrap(async () => ingest.getState()));
-ipcMain.handle('ext:prices', wrap(async () => ingest.getPrices()));
-ipcMain.handle('ext:clear', wrap(async () => ingest.clearPrices()));
-ipcMain.handle('ext:openFolder', wrap(async () => {
+handle('ext:state', wrap(async () => ingest.getState()));
+handle('ext:prices', wrap(async () => ingest.getPrices()));
+handle('ext:clear', wrap(async () => ingest.clearPrices()));
+handle('ext:openFolder', wrap(async () => {
   const dir = app.isPackaged
     ? path.join(process.resourcesPath, 'extension')
     : path.join(__dirname, 'extension');
@@ -1151,22 +1169,22 @@ ipcMain.handle('ext:openFolder', wrap(async () => {
 }));
 
 // 应用内通知中心
-ipcMain.handle('notices:list', wrap(async (limit) => notices.list(limit)));
-ipcMain.handle('notices:read', wrap(async (id) => notices.markRead(id)));
-ipcMain.handle('notices:readAll', wrap(async () => notices.markAll()));
-ipcMain.handle('notices:clear', wrap(async () => notices.clear()));
+handle('notices:list', wrap(async (limit) => notices.list(limit)));
+handle('notices:read', wrap(async (id) => notices.markRead(id)));
+handle('notices:readAll', wrap(async () => notices.markAll()));
+handle('notices:clear', wrap(async () => notices.clear()));
 
 // 备份与恢复
-ipcMain.handle('backup:export', wrap(async () => backup.exportBundle()));
-ipcMain.handle('backup:import', wrap(async () => backup.importBundle()));
+handle('backup:export', wrap(async () => backup.exportBundle()));
+handle('backup:import', wrap(async () => backup.importBundle()));
 
-ipcMain.handle('automation:get', wrap(async () => ({
+handle('automation:get', wrap(async () => ({
   paused: store.getSettings().automationPaused === true,
   restock: store.getSettings().restock === true,
   ladder: store.getSettings().ladderEnabled === true,
   healthWatch: store.getSettings().healthWatch !== false,
 })));
-ipcMain.handle('automation:pause', wrap(async (on) => {
+handle('automation:pause', wrap(async (on) => {
   store.setSettings({ automationPaused: !!on });
   logger.info('自动化总开关', { paused: !!on });
   try {
@@ -1176,19 +1194,19 @@ ipcMain.handle('automation:pause', wrap(async (on) => {
   return { paused: !!on };
 }));
 
-ipcMain.handle('errors:recent', wrap(async (limit) => errors.recent(Number(limit) || 30)));
-ipcMain.handle('errors:clear', wrap(async () => errors.clear()));
+handle('errors:recent', wrap(async (limit) => errors.recent(Number(limit) || 30)));
+handle('errors:clear', wrap(async () => errors.clear()));
 
 /* -------------------------------- 本地归档 -------------------------------- */
 
-ipcMain.handle('archive:state', wrap(async () => require('./main/archive').getState()));
-ipcMain.handle('archive:trades', wrap(async (sid, opts) =>
+handle('archive:state', wrap(async () => require('./main/archive').getState()));
+handle('archive:trades', wrap(async (sid, opts) =>
   require('./main/archive').trades(sid, opts || {})));
-ipcMain.handle('archive:series', wrap(async (appId, hashName, days) =>
+handle('archive:series', wrap(async (appId, hashName, days) =>
   require('./main/archive').series(appId, hashName, days)));
-ipcMain.handle('archive:today', wrap(async (sid, ts) =>
+handle('archive:today', wrap(async (sid, ts) =>
   require('./main/archive').daySummary(sid, ts)));
-ipcMain.handle('archive:export', wrap(async (sid) => {
+handle('archive:export', wrap(async (sid) => {
   const archive = require('./main/archive');
   const rows = archive.trades(sid);
   if (!rows.length) return { empty: true, rows: 0 };
@@ -1203,12 +1221,12 @@ ipcMain.handle('archive:export', wrap(async (sid) => {
   return { file: pick.filePath, rows: rows.length };
 }));
 
-ipcMain.handle('alerts:list', wrap(async () => require('./main/priceAlerts').list()));
-ipcMain.handle('alerts:save', wrap(async (a) => require('./main/priceAlerts').save(a || {})));
-ipcMain.handle('alerts:remove', wrap(async (id) => require('./main/priceAlerts').remove(String(id || ''))));
-ipcMain.handle('diag:export', wrapEvent(async (_event, uiLogs) =>
+handle('alerts:list', wrap(async () => require('./main/priceAlerts').list()));
+handle('alerts:save', wrap(async (a) => require('./main/priceAlerts').save(a || {})));
+handle('alerts:remove', wrap(async (id) => require('./main/priceAlerts').remove(String(id || ''))));
+handle('diag:export', wrapEvent(async (_event, uiLogs) =>
   require('./main/diag').exportBundle(win, { uiLogs })));
-ipcMain.handle('diag:openLogs', wrap(async () => require('./main/diag').openLogs()));
+handle('diag:openLogs', wrap(async () => require('./main/diag').openLogs()));
 // 渲染层的操作记录也落盘：用户反馈时装订成一份日志更好定位
 ipcMain.on('diag:log', (_e, text, tone) => {
   try {
@@ -1221,19 +1239,19 @@ ipcMain.on('diag:log', (_e, text, tone) => {
 /* ------------------------------ Epic 一键领取 ------------------------------ */
 
 const epicClaim = require('./main/epicClaim');
-ipcMain.handle('epic:status', wrap(async () => epicClaim.list()));
+handle('epic:status', wrap(async () => epicClaim.list()));
 // 登录窗口由用户自己操作账号密码/2FA，我们只接收最后的授权码
-ipcMain.handle('epic:login', wrap(async () => epicClaim.openLoginWindow(win)));
-ipcMain.handle('epic:logout', wrap(async () => epicClaim.logoutAll()));
-ipcMain.handle('epic:remove', wrap(async (id) => epicClaim.remove(id)));
-ipcMain.handle('epic:setEnabled', wrap(async (id, enabled) => epicClaim.setEnabled(id, enabled)));
-ipcMain.handle('epic:claim', wrap(async (offers, opts) => {
+handle('epic:login', wrap(async () => epicClaim.openLoginWindow(win)));
+handle('epic:logout', wrap(async () => epicClaim.logoutAll()));
+handle('epic:remove', wrap(async (id) => epicClaim.remove(id)));
+handle('epic:setEnabled', wrap(async (id, enabled) => epicClaim.setEnabled(id, enabled)));
+handle('epic:claim', wrap(async (offers, opts) => {
   const r = await epicClaim.claimMany(offers, opts || {});
   notifyClaimResult('Epic', r);
   return r;
 }));
 // 游戏库渐进加载：先返回已缓存的条目，之后每补一批目录就 push 一次
-ipcMain.handle('epic:library', wrapEvent(async (event, accountId) =>
+handle('epic:library', wrapEvent(async (event, accountId) =>
   require('./main/epicLibrary').fetchLibrary(accountId, {}, (payload) => {
     try {
       if (!event.sender.isDestroyed()) {
@@ -1242,43 +1260,43 @@ ipcMain.handle('epic:library', wrapEvent(async (event, accountId) =>
     } catch { /* 窗口已关 */ }
   })));
 // 用库里现有的条目判断哪些免费游戏已经拥有（刷新后不用再让你领一遍）
-ipcMain.handle('epic:owned', wrap(async (offers, force) =>
+handle('epic:owned', wrap(async (offers, force) =>
   require('./main/epicLibrary').matchOffers(null, offers || [], { force: !!force })));
 
 // Steam：免费包走商店的 addfreelicense，复用主程序的 persist:steam 登录态
-ipcMain.handle('steam:freeStatus', wrap(async () => require('./main/steamClaim').status()));
-ipcMain.handle('steam:claim', wrap(async (item) => {
+handle('steam:freeStatus', wrap(async () => require('./main/steamClaim').status()));
+handle('steam:claim', wrap(async (item) => {
   const r = await require('./main/steamClaim').claim(item);
   notifyClaimResult('Steam', r && Array.isArray(r.results) ? r : (r && r.ok ? { claimed: 1, titles: [item && item.title] } : r));
   return r;
 }));
 
 // GOG：库和赠送领取都认网页 Cookie，登录窗口只需要开一次
-ipcMain.handle('gog:status', wrap(async () => require('./main/gogLibrary').status()));
-ipcMain.handle('gog:login', wrap(async () => require('./main/gogLibrary').openLoginWindow(win)));
-ipcMain.handle('gog:library', wrap(async () => require('./main/gogLibrary').fetchLibrary()));
-ipcMain.handle('gog:owned', wrap(async (offers, force) =>
+handle('gog:status', wrap(async () => require('./main/gogLibrary').status()));
+handle('gog:login', wrap(async () => require('./main/gogLibrary').openLoginWindow(win)));
+handle('gog:library', wrap(async () => require('./main/gogLibrary').fetchLibrary()));
+handle('gog:owned', wrap(async (offers, force) =>
   require('./main/gogLibrary').matchOffers(offers || [], { force: !!force })));
-ipcMain.handle('gog:claim', wrap(async () => {
+handle('gog:claim', wrap(async () => {
   const r = await require('./main/gogLibrary').claim();
   notifyClaimResult('GOG', r);
   return r;
 }));
-ipcMain.handle('gog:logout', wrap(async () => require('./main/gogLibrary').logout()));
+handle('gog:logout', wrap(async () => require('./main/gogLibrary').logout()));
 
 /* ---------------------------------- 授权 ---------------------------------- */
 
-ipcMain.handle('license:status', wrap(async () => license.status()));
-ipcMain.handle('license:activate', wrap(async (key) => license.activate(key)));
+handle('license:status', wrap(async () => license.status()));
+handle('license:activate', wrap(async (key) => license.activate(key)));
 
 /* ----------------------------- 商店价格与挂机通告 ---------------------------- */
 
-ipcMain.handle('store:price', wrap(async (appIdOrName) =>
+handle('store:price', wrap(async (appIdOrName) =>
   storeSearch.queryStorePrice(appIdOrName, { region: store.getSettings().storeRegion })));
-ipcMain.handle('store:regionPrices', wrap(async (appIdOrName) => storeSearch.queryMultiRegionPrice(appIdOrName)));
-ipcMain.handle('store:idleGames', wrap(async (force) =>
+handle('store:regionPrices', wrap(async (appIdOrName) => storeSearch.queryMultiRegionPrice(appIdOrName)));
+handle('store:idleGames', wrap(async (force) =>
   require('./main/hotIdle').getHotIdleGames(!!force)));
-ipcMain.handle('store:idleStats', wrap(async (force) => {
+handle('store:idleStats', wrap(async (force) => {
   const stats = await require('./main/idleMarket').all({ force: !!force });
   // 顺手记一笔当日最低价，卡片上的 7 天曲线就有数据了
   try {
@@ -1286,49 +1304,49 @@ ipcMain.handle('store:idleStats', wrap(async (force) => {
   } catch { /* 记录失败不影响行情 */ }
   return stats;
 }));
-ipcMain.handle('store:priceHistory', wrap(async () => priceHistory.series()));
+handle('store:priceHistory', wrap(async () => priceHistory.series()));
 // 正在玩的游戏（读 HKCU\Software\Valve\Steam\RunningAppID），给挂机列表置顶用
-ipcMain.handle('store:playing', wrap(async () => require('./main/playing').current()));
-ipcMain.handle('store:dailyDeals', wrap(async (force) => require('./main/dailyDeals').all({ force: !!force })));
+handle('store:playing', wrap(async () => require('./main/playing').current()));
+handle('store:dailyDeals', wrap(async (force) => require('./main/dailyDeals').all({ force: !!force })));
 
 // Ubisoft（Uplay）促销清单：游戏库 Ubisoft 标签页用
-ipcMain.handle('plat:deals', wrap(async (platform, force) =>
+handle('plat:deals', wrap(async (platform, force) =>
   require('./main/ubiDeals').list(platform, !!force)));
 
 /* 平台网页登录（Ubisoft / EA / 暴雪战网）：账号管理与游戏库平台页共用 */
-ipcMain.handle('plat:status', wrap(async () => require('./main/platformLogin').statusAll()));
-ipcMain.handle('plat:statusOne', wrap(async (platform) => require('./main/platformLogin').status(platform)));
-ipcMain.handle('plat:login', wrap(async (platform) =>
+handle('plat:status', wrap(async () => require('./main/platformLogin').statusAll()));
+handle('plat:statusOne', wrap(async (platform) => require('./main/platformLogin').status(platform)));
+handle('plat:login', wrap(async (platform) =>
   require('./main/platformLogin').openLoginWindow(platform, win)));
-ipcMain.handle('plat:logout', wrap(async (platform) => require('./main/platformLogin').logout(platform)));
+handle('plat:logout', wrap(async (platform) => require('./main/platformLogin').logout(platform)));
 
 /* Ubisoft 账号库：官方 Ubiservices 接口（官方登录窗口 / 邮箱密码直连）+ 暴雪战网账号库 */
-ipcMain.handle('ubi:login', wrap(async ({ email, password }) =>
+handle('ubi:login', wrap(async ({ email, password }) =>
   require('./main/ubiAccount').loginPassword(email, password)));
-ipcMain.handle('ubi:loginWeb', wrap(async () =>
+handle('ubi:loginWeb', wrap(async () =>
   require('./main/ubiAccount').loginWeb(win)));
-ipcMain.handle('ubi:openBrowserLogin', wrap(async () =>
+handle('ubi:openBrowserLogin', wrap(async () =>
   require('./main/ubiAccount').openBrowserLogin()));
-ipcMain.handle('ubi:loginFromUrl', wrap(async ({ url }) =>
+handle('ubi:loginFromUrl', wrap(async ({ url }) =>
   require('./main/ubiAccount').loginFromUrl(url)));
-ipcMain.handle('ubi:login2fa', wrap(async ({ code }) => require('./main/ubiAccount').login2fa(code)));
-ipcMain.handle('ubi:logout', wrap(async () => require('./main/ubiAccount').logoutAccount()));
-ipcMain.handle('ubi:library', wrap(async (force) => require('./main/ubiAccount').fetchLibrary(!!force)));
-ipcMain.handle('ubi:accountStatus', wrap(async () => require('./main/ubiAccount').status()));
+handle('ubi:login2fa', wrap(async ({ code }) => require('./main/ubiAccount').login2fa(code)));
+handle('ubi:logout', wrap(async () => require('./main/ubiAccount').logoutAccount()));
+handle('ubi:library', wrap(async (force) => require('./main/ubiAccount').fetchLibrary(!!force)));
+handle('ubi:accountStatus', wrap(async () => require('./main/ubiAccount').status()));
 
 /* 暴雪战网账号库：account.battle.net/games-and-subs（登录 Cookie 在平台登录分区） */
-ipcMain.handle('bnet:library', wrap(async (force) =>
+handle('bnet:library', wrap(async (force) =>
   require('./main/blizzardAccount').fetchLibrary(!!force)));
-ipcMain.handle('bnet:logout', wrap(async () => require('./main/blizzardAccount').logout()));
+handle('bnet:logout', wrap(async () => require('./main/blizzardAccount').logout()));
 
-ipcMain.handle('store:wishlistList', wrap(async () => require('./main/wishlist').list()));
-ipcMain.handle('store:wishlistPrices', wrap(async (items) => require('./main/wishlist').prices(items)));
-ipcMain.handle('store:idleWatchAdd', wrap(async (p) =>
+handle('store:wishlistList', wrap(async () => require('./main/wishlist').list()));
+handle('store:wishlistPrices', wrap(async (items) => require('./main/wishlist').prices(items)));
+handle('store:idleWatchAdd', wrap(async (p) =>
   require('./main/idleMarket').addWatch(p && p.appId, p && p.name)));
-ipcMain.handle('store:idleWatchRemove', wrap(async (appId) =>
+handle('store:idleWatchRemove', wrap(async (appId) =>
   require('./main/idleMarket').removeWatch(appId)));
 
-ipcMain.handle('store:holding', wrap(async (appId) => {
+handle('store:holding', wrap(async (appId) => {
   const id = Number(appId);
   if (!id) throw Object.assign(new Error('AppID 不对'), { code: 'E_BAD_APPID' });
   const live = await session.getSession().catch(() => null);
@@ -1379,13 +1397,13 @@ ipcMain.handle('store:holding', wrap(async (appId) => {
   };
 }));
 
-ipcMain.handle('storeAlerts:list', wrap(async () => require('./main/storeWatch').list()));
-ipcMain.handle('storeAlerts:add', wrap(async (p) => {
+handle('storeAlerts:list', wrap(async () => require('./main/storeWatch').list()));
+handle('storeAlerts:add', wrap(async (p) => {
   const item = require('./main/storeWatch').add(p && p.appId, p || {});
   require('./main/storeWatch').checkOnce().catch(() => {});
   return item;
 }));
-ipcMain.handle('storeAlerts:addMany', wrap(async (items) => {
+handle('storeAlerts:addMany', wrap(async (items) => {
   const sw = require('./main/storeWatch');
   const added = [];
   let dup = 0;
@@ -1399,21 +1417,21 @@ ipcMain.handle('storeAlerts:addMany', wrap(async (items) => {
   if (added.length) sw.checkOnce().catch(() => {});
   return { added: added.length, dup, list: sw.list() };
 }));
-ipcMain.handle('storeAlerts:remove', wrap(async (id) => require('./main/storeWatch').remove(id)));
-ipcMain.handle('storeAlerts:check', wrap(async () => require('./main/storeWatch').checkOnce()));
+handle('storeAlerts:remove', wrap(async (id) => require('./main/storeWatch').remove(id)));
+handle('storeAlerts:check', wrap(async () => require('./main/storeWatch').checkOnce()));
 
-ipcMain.handle('store:itad', wrap(async (appId) => require('./main/itad').historyLow(appId)));
-ipcMain.handle('store:itadStatus', wrap(async () => require('./main/itad').status()));
-ipcMain.handle('store:itadKey', wrap(async (value) => {
+handle('store:itad', wrap(async (appId) => require('./main/itad').historyLow(appId)));
+handle('store:itadStatus', wrap(async () => require('./main/itad').status()));
+handle('store:itadKey', wrap(async (value) => {
   const v = String(value || '').trim();
   if (v) store.saveSecret('store:itadKey', v);
   else store.removeSecret('store:itadKey');
   return require('./main/itad').status();
 }));
 
-ipcMain.handle('dropWatch:state', wrap(async () => require('./main/dropWatch').getState()));
-ipcMain.handle('dropWatch:run', wrap(async (force) => require('./main/dropWatch').checkOnce({ force: !!force })));
-ipcMain.handle('dropWatch:refresh', wrap(async () => {
+handle('dropWatch:state', wrap(async () => require('./main/dropWatch').getState()));
+handle('dropWatch:run', wrap(async (force) => require('./main/dropWatch').checkOnce({ force: !!force })));
+handle('dropWatch:refresh', wrap(async () => {
   require('./main/dropWatch').reschedule();
   return require('./main/dropWatch').getState();
 }));

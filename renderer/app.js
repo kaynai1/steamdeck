@@ -778,6 +778,24 @@ async function loadNetHealth() {
     )
   );
 
+  const sch = data.scheduler || {};
+  const schTasks = sch.tasks || [];
+  box.appendChild(
+    nhBlock(
+      `后台调度（${sch.running || 0} 运行 / ${sch.queued || 0} 排队）`,
+      !schTasks.length,
+      '还没有后台任务运行记录。',
+      schTasks.map((t) => ({
+        name: t.name,
+        meta:
+          `${t.runs} 次 · ${t.fail ? t.fail + ' 失败' : '正常'} · ${nhMs(t.lastMs)}` +
+          (t.running ? ' · 运行中' : ''),
+        tone: t.fail ? 'warn' : 'ok',
+        title: t.lastError || '',
+      }))
+    )
+  );
+
   // 把当前速率填进输入框（不覆盖用户正在编辑的值）
   const limInputs = [
     ['limPrice', 'price'],
@@ -5208,6 +5226,46 @@ function renderInventory() {
   updateSelSummary();
   updateInvCount(shown.length, list.length);
 }
+
+// 滚动到接近底部时自动追加下一批，省掉逐次点「显示更多」。
+// 仍未把已渲染的旧行移出 DOM；真正的 DOM 回收式虚拟列表需要固定行高，
+// 这里用 CSS content-visibility 让浏览器跳过视口外行的布局与绘制，效果等价且不破坏展开明细。
+(function autoLoadOnScroll() {
+  const invPg = document.querySelector('.pg[data-p="inventory"]');
+  const ordPg = document.querySelector('.pg[data-p="orders"]');
+  const nearBottom = (el) => el.scrollTop + el.clientHeight >= el.scrollHeight - 400;
+
+  if (invPg) {
+    invPg.addEventListener(
+      'scroll',
+      () => {
+        if (!nearBottom(invPg)) return;
+        const total = viewRows().length;
+        if (S.invView.limit >= total) return;
+        S.invView.limit += INV_PAGE;
+        renderInventory();
+      },
+      { passive: true }
+    );
+  }
+
+  if (ordPg) {
+    ordPg.addEventListener(
+      'scroll',
+      () => {
+        if (!nearBottom(ordPg)) return;
+        const map = (S.listings && S.listings.map) || {};
+        const total = Object.entries(map).filter(
+          ([k, v]) => !k.startsWith('_') && v && typeof v === 'object' && v.listingId
+        ).length;
+        if (S.ordLimit >= total) return;
+        S.ordLimit += 200;
+        renderOrders();
+      },
+      { passive: true }
+    );
+  }
+})();
 
 function groupRowHtml(r) {
   const sellable = r.sellableQty > 0;

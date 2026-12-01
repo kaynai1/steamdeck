@@ -15,6 +15,7 @@ const logger = require('./logger');
 const session = require('./session');
 const bridge = require('./steamBridge');
 const net = require('./net/client');
+const scheduler = require('./scheduler');
 const notify = require('./notify');
 
 const FIRST_DELAY = 5 * 60 * 1000;
@@ -137,7 +138,7 @@ async function tick() {
   if (s.sessionWarnEnabled === false) return;
   if (s.automationPaused === true) return;
   try {
-    await checkOnce();
+    await scheduler.enqueue('sessionWatch', () => checkOnce());
   } catch {
     /* checkOnce 自己已经处理错误 */
   }

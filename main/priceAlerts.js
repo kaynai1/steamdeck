@@ -16,6 +16,7 @@ const { Notification } = require('electron');
 const store = require('./store');
 const market = require('./market');
 const logger = require('./logger');
+const scheduler = require('./scheduler');
 
 const CHECK_MS = 15 * 60 * 1000;
 const FIRST_DELAY = 60 * 1000;
@@ -161,9 +162,10 @@ function start(opts = {}) {
   onOpen = opts.onOpen || null;
   iconPath = opts.icon || '';
   if (timer) return;
+  const run = () => scheduler.enqueue('priceAlerts', () => check()).catch(() => {});
   setTimeout(() => {
-    check();
-    timer = setInterval(check, CHECK_MS);
+    run();
+    timer = setInterval(run, CHECK_MS);
   }, FIRST_DELAY);
 }
 

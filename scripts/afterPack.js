@@ -47,11 +47,19 @@ module.exports = async function afterPack(context) {
     '--set-version-string', 'InternalName', 'SteamDesk',
   ];
 
-  try {
-    execFileSync(rcedit, args, { stdio: 'inherit' });
-    console.log('[afterPack] 已写入图标与版本信息:', exeName);
-  } catch (err) {
-    // 写图标失败不应让整个打包失败，否则用户连安装包都拿不到
-    console.warn('[afterPack] 写入图标失败:', err.message);
+  // electron-builder 26 在调用 afterPack 时可能还持有 exe 句柄（asar integrity
+  // 刚写完），rcedit 会报 "Unable to commit changes"。短等 + 重试几次即可。
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 6; attempt++) {
+    try {
+      execFileSync(rcedit, args, { stdio: 'inherit' });
+      console.log('[afterPack] 已写入图标与版本信息:', exeName);
+      return;
+    } catch (err) {
+      lastErr = err;
+      await new Promise((r) => setTimeout(r, 400 * attempt));
+    }
   }
+  // 写图标失败不应让整个打包失败，否则用户连安装包都拿不到
+  console.warn('[afterPack] 写入图标失败（已重试 6 次）:', lastErr && lastErr.message);
 };

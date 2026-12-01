@@ -566,6 +566,14 @@ textarea:focus {
   box-shadow: var(--drawer-shadow);
 }
 
+/* 大库存 / 待售挂单：浏览器跳过视口外行的布局与绘制。
+   与分页、滚动自动追加配合，几千行也不会一次排完。 */
+#invBody > .tr,
+#ordBody .tr {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 50px;
+}
+
 /* style.css 末尾有 16px !important 的通用圆角，这里按 id 提权回 20px */
 #drawer {
   border-top-left-radius: 20px !important;

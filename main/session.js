@@ -1,7 +1,10 @@
 'use strict';
 
 const { BrowserWindow, Menu, session: electronSession } = require('electron');
+const fs = require('fs');
+const path = require('path');
 const store = require('./store');
+const logger = require('./logger');
 
 /**
  * 登录设计说明（重要）：
@@ -749,6 +752,99 @@ async function applyCookies(cookieMap, steamId) {
   return n;
 }
 
+/* ------------------------- 分区迁移前的整目录快照 ------------------------- */
+
+// 这些目录是 Chromium 的可重建缓存/日志，复制它们只会拖慢启动
+const MIGRATION_SKIP_DIRS = new Set([
+  'backup',
+  'Cache',
+  'Code Cache',
+  'GPUCache',
+  'DawnCache',
+  'ShaderCache',
+  'GrShaderCache',
+  'logs',
+  'Crashpad',
+  'blob_storage',
+]);
+
+function copyDirSafe(src, dst, depth, counter) {
+  if (depth > 8) return;
+  let entries;
+  try {
+    entries = fs.readdirSync(src, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  try {
+    fs.mkdirSync(dst, { recursive: true });
+  } catch {
+    return;
+  }
+  for (const ent of entries) {
+    const from = path.join(src, ent.name);
+    const to = path.join(dst, ent.name);
+    if (ent.isDirectory()) {
+      if (MIGRATION_SKIP_DIRS.has(ent.name)) continue;
+      copyDirSafe(from, to, depth + 1, counter);
+    } else if (ent.isFile()) {
+      try {
+        fs.copyFileSync(from, to);
+        counter.files += 1;
+      } catch (err) {
+        counter.failed += 1;
+        try {
+          logger.warn('迁移前备份单个文件失败', { file: ent.name, message: err && err.message });
+        } catch { /* ignore */ }
+      }
+    }
+  }
+}
+
+/**
+ * 旧单分区 → 每账号分区之前，把整个 userData 目录快照一份。
+ * 只做一次（settings.partitionMigrationBackupAt 标记），最多保留 3 份。
+ * 目录里可能有个别 Chromium 锁文件，复制失败不阻断迁移，只记日志。
+ */
+function backupBeforeMigration() {
+  const settings = store.getSettings();
+  if (settings.partitionMigrationBackupAt) return { skipped: true };
+  const base = store.baseDir;
+  if (!base) return { skipped: true };
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const target = path.join(base, 'backup', `pre-migration-${stamp}`);
+  const counter = { files: 0, failed: 0 };
+  try {
+    copyDirSafe(base, target, 0, counter);
+    // 只保留最近 3 份迁移快照
+    const root = path.join(base, 'backup');
+    const dirs = fs
+      .readdirSync(root)
+      .filter((n) => /^pre-migration-/.test(n))
+      .sort();
+    for (const old of dirs.slice(0, Math.max(0, dirs.length - 3))) {
+      try {
+        fs.rmSync(path.join(root, old), { recursive: true, force: true });
+      } catch { /* ignore */ }
+    }
+    store.setSettings({
+      partitionMigrationBackupAt: Date.now(),
+      partitionMigrationBackupPath: target,
+      partitionMigrationBackupFiles: counter.files,
+      partitionMigrationBackupFailed: counter.failed,
+    });
+    try {
+      logger.info('分区迁移前整目录备份完成', { target, files: counter.files, failed: counter.failed });
+    } catch { /* ignore */ }
+    return { ok: true, target, ...counter };
+  } catch (err) {
+    try {
+      logger.warn('分区迁移前整目录备份失败', { message: err && err.message });
+    } catch { /* ignore */ }
+    return { error: err && err.message };
+  }
+}
+
 /**
  * 启动时恢复登录态：
  *   1) 分区里已有 steamLoginSecure → 直接算已登录（正常情况下就是这条路）；
@@ -767,7 +863,11 @@ async function restoreSavedSession(steamIdHint) {
     if (legacyId && legacy.steamLoginSecure) {
       migratedId = legacyId;
       const target = await readCookies(legacyId);
-      if (!target.steamLoginSecure) await applyCookies(legacy, legacyId);
+      if (!target.steamLoginSecure) {
+        // 真正发生迁移前先整目录快照，出问题可以直接拿回去
+        backupBeforeMigration();
+        await applyCookies(legacy, legacyId);
+      }
       if (!settings.currentSteamId) {
         store.setSettings({ currentSteamId: legacyId });
         settings.currentSteamId = legacyId;
@@ -936,4 +1036,7 @@ module.exports = {
   preparePartition,
   currentSteamId,
   LOGIN_PARTITION,
+  // 单测用
+  _backupBeforeMigration: backupBeforeMigration,
+  _copyDirSafe: copyDirSafe,
 };

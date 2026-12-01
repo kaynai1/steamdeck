@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const logger = require('./logger');
+const scheduler = require('./scheduler');
 
 const KEEP = 7;
 const FILES = ['settings.json', 'cache.json', 'secrets.bin', 'session-watch.json'];
@@ -80,9 +81,9 @@ function start(dir) {
   baseDir = dir || '';
   if (!baseDir || timer) return;
   // 启动 15 秒后跑一次（避开启动高峰），之后每 24 小时检查一次
-  const first = setTimeout(() => runOnce(), 15 * 1000);
+  const first = setTimeout(() => scheduler.enqueue('backup.daily', runOnce), 15 * 1000);
   if (typeof first.unref === 'function') first.unref();
-  timer = setInterval(() => runOnce(), 24 * 60 * 60 * 1000);
+  timer = setInterval(() => scheduler.enqueue('backup.daily', runOnce), 24 * 60 * 60 * 1000);
   if (typeof timer.unref === 'function') timer.unref();
 }
 

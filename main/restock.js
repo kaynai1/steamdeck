@@ -18,6 +18,7 @@ const path = require('path');
 const notifier = require('./notify');
 const store = require('./store');
 const logger = require('./logger');
+const scheduler = require('./scheduler');
 const session = require('./session');
 const inventory = require('./inventory');
 const market = require('./market');
@@ -401,7 +402,7 @@ function maybeRun() {
   const opt = options();
   if (!opt.enabled) return;
   if (state.lastAt && Date.now() - state.lastAt < opt.intervalMin * 60 * 1000) return;
-  runOnce().catch(() => {});
+  scheduler.enqueue('restock', () => runOnce()).catch(() => {});
 }
 
 function stop() {

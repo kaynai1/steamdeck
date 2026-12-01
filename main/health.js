@@ -16,6 +16,7 @@
 
 const store = require('./store');
 const logger = require('./logger');
+const scheduler = require('./scheduler');
 const accounts = require('./steamAccounts');
 const session = require('./session');
 const net = require('./net/client');
@@ -281,9 +282,9 @@ function start(opts = {}) {
   const autoOn = () =>
     store.getSettings().healthWatch !== false && store.getSettings().automationPaused !== true;
   setTimeout(() => {
-    if (autoOn()) check().catch(() => {});
+    if (autoOn()) scheduler.enqueue('health', () => check()).catch(() => {});
     timer = setInterval(() => {
-      if (autoOn()) check().catch(() => {});
+      if (autoOn()) scheduler.enqueue('health', () => check()).catch(() => {});
     }, CHECK_MS);
   }, FIRST_DELAY);
 }

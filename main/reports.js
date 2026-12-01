@@ -16,6 +16,7 @@ const path = require('path');
 const notifier = require('./notify');
 const store = require('./store');
 const logger = require('./logger');
+const scheduler = require('./scheduler');
 const costs = require('./costs');
 const history = require('./marketHistory');
 
@@ -382,8 +383,9 @@ function csv(report) {
 function start(opts = {}) {
   iconPath = opts.icon || '';
   if (timer) return;
-  setTimeout(maybeNotify, 90 * 1000);
-  timer = setInterval(maybeNotify, TICK_MS);
+  const run = () => scheduler.enqueue('reports.notify', maybeNotify).catch(() => {});
+  setTimeout(run, 90 * 1000);
+  timer = setInterval(run, TICK_MS);
 }
 
 function stop() {

@@ -4,6 +4,7 @@ const store = require('./store');
 const session = require('./session');
 const bridge = require('./steamBridge');
 const net = require('./net/client');
+const { legacyInventoryUrl, legacyToModern } = require('./net/inventoryFallback');
 const registry = require('./appRegistry');
 const imageProxy = require('./imageProxy');
 
@@ -56,6 +57,34 @@ async function hit(id, appId, ctx, extra) {
   }
 
   return { res, json, snippet, url: url.toString() };
+}
+
+/** 备用形态：老版 /profiles/<id>/inventory/json/... 接口，转成主接口结构 */
+async function hitLegacy(id, appId, ctx, extra = {}) {
+  const url = legacyInventoryUrl(id, appId, ctx, extra);
+  const res = await net.communityGet(url, {
+    label: 'inventory.legacy',
+    steamId: id,
+    priority: 'background',
+    headers: { Accept: 'application/json, text/plain, */*' },
+  });
+
+  let snippet = '';
+  let json = null;
+  try {
+    const text = await res.text();
+    snippet = String(text || '').slice(0, 600);
+    if (res.ok) {
+      try {
+        json = legacyToModern(JSON.parse(text), appId, ctx);
+      } catch {
+        json = null;
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+  return { res, json, snippet, url };
 }
 
 /**
@@ -131,6 +160,22 @@ async function fetchInventory(steamId, appId = 730, contextId = null, opts = {})
     }
 
     traces.push(`第${i + 1}次 ctx=${a.ctx} count=${a.count} → HTTP ${r.res.status}，${r.snippet.slice(0, 200)}`);
+  }
+
+  // 主接口全部失败时再试一次老接口形态：
+  // Steam 偶尔只让 /inventory/ 返回 500，而 /profiles/<id>/inventory/json/ 仍正常。
+  if (!first) {
+    try {
+      const lr = await hitLegacy(id, app, ctx, { lang: 'schinese' });
+      if (lr.res.ok && lr.json) {
+        first = { json: lr.json, ctx, attempt: attempts.length + 1, legacy: true };
+        traces.push(`备用接口成功：${lr.url}`);
+      } else {
+        traces.push(`备用接口 → HTTP ${lr.res.status}，${lr.snippet.slice(0, 160)}`);
+      }
+    } catch (err) {
+      traces.push(`备用接口 → 网络失败: ${err.message}`);
+    }
   }
 
   if (!first) {
@@ -269,6 +314,19 @@ async function discoverApps(steamId, appIds, opts = {}) {
           }
         } catch {
           /* 单个失败不影响整体 */
+        }
+        // 主接口探测失败时补试老接口形态
+        if (!found) {
+          try {
+            const lr = await hitLegacy(id, app, c, { lang: 'english' });
+            const n = lr.json ? Number(lr.json.total_inventory_count) || (lr.json.assets || []).length : 0;
+            if (lr.res.ok && lr.json && n) {
+              found = { appId: app, name: registry.nameOf(app), ctx: c, count: n };
+              break;
+            }
+          } catch {
+            /* ignore */
+          }
         }
         await sleep(280);
       }
