@@ -329,7 +329,7 @@ async function runQueue(payload) {
   try {
     // 打开市场页而不是社区首页：Steam 会按市场上下文下发 sessionid，
     // 页面上的 g_sessionID 就是 sellitem 该用的那个值
-    await bridge.refresh('https://steamcommunity.com/market/', { steamId });
+    await bridge.refresh('https://steamcommunity.com/market/', { steamId, role: 'write' });
   } catch { /* 刷新失败不阻断，后续仍会尝试 */ }
 
   running = true;
@@ -380,7 +380,7 @@ async function runQueue(payload) {
             refreshed = true;
             emitProgress({ state: 'running', message: `会话已失效，刷新后重试：${row.name}` });
             try {
-              await bridge.refresh(null, { steamId });
+              await bridge.refresh(null, { steamId, role: 'write' });
             } catch { /* 刷新失败就按原错误继续走后面逻辑 */ }
             continue;
           }
@@ -760,7 +760,7 @@ async function removeListing(steamId, listingId) {
   };
 
   try {
-    await bridge.ensurePage('https://steamcommunity.com/market/', { steamId });
+    await bridge.ensurePage('https://steamcommunity.com/market/', { steamId, role: 'write' });
   } catch {
     /* 切页失败也继续试：兜底通道仍可能成功 */
   }
@@ -771,7 +771,7 @@ async function removeListing(steamId, listingId) {
     const body = await res.text().catch(() => '');
     logger.warn('下架返回 400，刷新市场页后重试', { listingId: id, body: String(body || '').slice(0, 200) });
     try {
-      await bridge.refresh('https://steamcommunity.com/market/', { steamId });
+      await bridge.refresh('https://steamcommunity.com/market/', { steamId, role: 'write' });
       res = await post();
     } catch {
       /* 重试失败就走下面的错误处理 */

@@ -734,7 +734,7 @@ async function loadNetHealth() {
       false,
       '',
       chans.map((c) => ({
-        name: c.partition,
+        name: `${c.partition} · ${c.role === 'write' ? '写' : '读'}`,
         meta: `${c.state}${c.busy ? ' · 忙' : ''} · 排队 ${c.queued}`,
         tone: c.state === 'ready' ? 'ok' : c.state === 'loading' ? 'warn' : '',
       }))

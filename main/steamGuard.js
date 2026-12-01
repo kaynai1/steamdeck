@@ -205,6 +205,7 @@ async function getConfirmations(steamId, identitySecret) {
   const res = await net.communityGet(u.toString(), {
     label: 'conf.list',
     steamId,
+    role: 'write',
     headers: {
       Accept: 'application/json, text/javascript, */*; q=0.01',
       'X-Requested-With': 'XMLHttpRequest',
@@ -243,6 +244,7 @@ async function allowOne(steamId, identitySecret, conf, time, index) {
   const res = await net.communityGet(u.toString(), {
     label: 'conf.allow',
     steamId,
+    role: 'write',
     headers: {
       Accept: 'application/json, text/javascript, */*; q=0.01',
       'X-Requested-With': 'XMLHttpRequest',

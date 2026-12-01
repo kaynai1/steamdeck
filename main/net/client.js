@@ -76,6 +76,7 @@ function communityGet(url, opts = {}) {
     if (opts.limit) await limiter.acquire(opts.limit, opts.priority);
     const res = await bridge.request(url, {
       steamId: opts.steamId,
+      role: opts.role,
       method: opts.method || 'GET',
       headers: opts.headers,
       body: opts.body,

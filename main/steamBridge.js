@@ -49,6 +49,8 @@ const session = require('./session');
  */
 
 const COMMUNITY_HOME = process.env.STEAMDESK_BRIDGE_HOME || 'https://steamcommunity.com/';
+// 写通道固定落在市场页：sellitem / removelisting 的 Referer 必须来自市场上下文
+const MARKET_HOME = 'https://steamcommunity.com/market/';
 const COMMUNITY_ORIGIN = (() => {
   try {
     return new URL(COMMUNITY_HOME).origin;
@@ -231,8 +233,9 @@ function runScriptOn(w, script, deadlineMs, label) {
  * 变成了「每个账号」——A 号窗口卡住不会连累 B 号。
  */
 class Channel {
-  constructor(steamId) {
+  constructor(steamId, role = 'read') {
     this.steamId = steamId ? String(steamId) : '';
+    this.role = role === 'write' ? 'write' : 'read';
     this.partition = session.partitionFor(this.steamId);
     this.win = null;
     this.readyPromise = null;
@@ -358,6 +361,7 @@ class Channel {
   stats() {
     return {
       partition: this.partition,
+      role: this.role,
       steamId: this.steamId,
       state: this.state,
       busy: this.busy,
@@ -480,7 +484,7 @@ class Channel {
         settle(mkErr('E_BRIDGE_LOAD', `无法打开 Steam 社区页（${code} ${desc}），请检查网络或代理设置`));
       });
 
-      const entry = this.startUrl || COMMUNITY_HOME;
+      const entry = this.startUrl || (this.role === 'write' ? MARKET_HOME : COMMUNITY_HOME);
       this.startUrl = null; // 一次性生效，后续窗口仍回首页
       w.loadURL(entry).catch((err) => {
         settle(mkErr('E_BRIDGE_LOAD', `无法打开 Steam 社区页：${err.message}`));
@@ -712,11 +716,18 @@ class Channel {
 
 const channels = new Map();
 
-function channelFor(steamId) {
-  const key = steamId ? String(steamId) : '';
+/**
+ * 每个 (账号, 读/写) 一条通道。
+ * 读窗口停在社区首页，写窗口停在市场页；两者共用同一个分区（Cookie 天然一致），
+ * 但队列/窗口互相独立——大批量拉库存不会把 sellitem 堵在后面。
+ */
+function channelFor(steamId, role = 'read') {
+  const id = steamId ? String(steamId) : '';
+  const r = role === 'write' ? 'write' : 'read';
+  const key = `${id}|${r}`;
   let ch = channels.get(key);
   if (!ch) {
-    ch = new Channel(key);
+    ch = new Channel(id, r);
     channels.set(key, ch);
   }
   return ch;
@@ -792,7 +803,7 @@ function maskSid(s) {
  * 这样离线查价等公开接口在极端情况下仍有兜底，不至于整页不可用。
  */
 async function communityFetch(target, options = {}) {
-  const ch = channelFor(options.steamId);
+  const ch = channelFor(options.steamId, options.role);
   try {
     return await ch.request(target, options);
   } catch (err) {
@@ -808,35 +819,36 @@ async function communityFetch(target, options = {}) {
 }
 
 function request(target, options = {}) {
-  return channelFor(options.steamId).request(target, options);
+  return channelFor(options.steamId, options.role).request(target, options);
 }
 
+/** 写接口一律走写通道（市场页上下文 + 独立队列，不被读任务堵住） */
 function postForm(target, fields, options = {}) {
-  return channelFor(options.steamId).postForm(target, fields, options);
+  return channelFor(options.steamId, 'write').postForm(target, fields, options);
 }
 
 function refresh(target, options = {}) {
-  return channelFor(options.steamId).refresh(target);
+  return channelFor(options.steamId, options.role).refresh(target);
 }
 
 function ensurePage(target, options = {}) {
-  return channelFor(options.steamId).ensurePage(target);
+  return channelFor(options.steamId, options.role).ensurePage(target);
 }
 
-function ensure(steamId) {
-  return channelFor(steamId).ensure();
+function ensure(steamId, role = 'read') {
+  return channelFor(steamId, role).ensure();
 }
 
-function pageSessionInfo(steamId) {
-  return channelFor(steamId).pageSessionInfo();
+function pageSessionInfo(steamId, role = 'read') {
+  return channelFor(steamId, role).pageSessionInfo();
 }
 
-function showWindow(steamId) {
-  return channelFor(steamId).showWindow();
+function showWindow(steamId, role = 'read') {
+  return channelFor(steamId, role).showWindow();
 }
 
-function hideWindow(steamId) {
-  return channelFor(steamId).hideWindow();
+function hideWindow(steamId, role = 'read') {
+  return channelFor(steamId, role).hideWindow();
 }
 
 /**
@@ -844,7 +856,7 @@ function hideWindow(steamId) {
  * 返回 { partition, cookies:{...}, loggedIn, steamId, probe, queue }
  */
 async function diagnose(steamId) {
-  const ch = channelFor(steamId);
+  const ch = channelFor(steamId, 'read');
   const out = {
     partition: ch.partition,
     cookies: { community: [], store: [] },
@@ -910,10 +922,11 @@ async function diagnose(steamId) {
 }
 
 /** 队列状态；带 steamId 查该账号，不带返回当前通道 + 所有通道摘要 */
-function queueStats(steamId) {
-  const stats = channelFor(steamId).stats();
+function queueStats(steamId, role = 'read') {
+  const stats = channelFor(steamId, role).stats();
   stats.channels = [...channels.values()].map((c) => ({
     partition: c.partition,
+    role: c.role,
     state: c.state,
     busy: c.busy,
     queued: c.queue.length,
