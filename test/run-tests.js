@@ -16,6 +16,7 @@ const files = [
   'updater-download-test.js',
   'image-proxy-test.js',
   'partition-test.js',
+  'proxy-fallback-test.js',
   'bridge-smoke.js',
   'net-client-test.js',
   'fault-injection.js',

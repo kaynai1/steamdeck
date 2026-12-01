@@ -187,13 +187,20 @@ async function fetchInventory(steamId, appId = 730, contextId = null, opts = {})
     // 不能因此把它从全局的游戏下拉里删掉
     if (noMarket && !opts.noNote) noteNoMarket(app, traces[0] || '');
 
+    // 全是网络/代理失败时，不要用"游戏没有可交易物品"误导用户
+    const allNetwork =
+      traces.length > 0 &&
+      traces.every((t) => /网络失败|E_BRIDGE|ERR_PROXY|超时|timeout|ECONN|ENOTFOUND/i.test(t));
+
     const msg =
       `库存拉取失败（appid ${app}，contextid ${ctx}）。\n` +
       `已尝试 ${attempts.length} 组参数均未成功：\n` +
       traces.map((t) => '· ' + t).join('\n') +
       (noMarket
         ? `\n\nSteam 返回 k_EResultNoMatch：这个游戏没有社区市场库存，已自动从游戏列表里移除。`
-        : `\n\n常见原因：该账号在这个游戏里确实没有可交易物品；或该游戏不支持社区库存；或会话已过期需要重新登录。`);
+        : allNetwork
+          ? `\n\n这是网络或代理问题，不是"这个游戏没有物品"：请确认浏览器能打开 https://steamcommunity.com/ ，检查设置里的「登录窗口代理」与系统代理；如果刚关掉代理工具，重启 SteamDesk 再试。`
+          : `\n\n常见原因：该账号在这个游戏里确实没有可交易物品；或该游戏不支持社区库存；或会话已过期需要重新登录。`);
     throw Object.assign(new Error(msg), {
       code: 'E_INV_ALL_FAIL',
       detail: { appId: app, ctx, traces, noMarket },

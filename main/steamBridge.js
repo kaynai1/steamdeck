@@ -2,6 +2,7 @@
 
 const { BrowserWindow } = require('electron');
 const session = require('./session');
+const logger = require('./logger');
 
 /**
  * 社区请求通道（第四次重写，务必读完再改）
@@ -66,6 +67,18 @@ const WATCHDOG_MS = 30000;
 const MAX_QUEUE = 200;
 /** 通道空闲这么久就销毁窗口，控制多账号下的内存占用 */
 const CHANNEL_IDLE_MS = 5 * 60 * 1000;
+
+/**
+ * 这些错误码常常不是真的断网，而是「代理工具已经关了，
+ * Chromium 还记着启动时的系统代理」（典型 -130 ERR_PROXY_CONNECTION_FAILED）。
+ * 首次命中时探一次代理、临时切直连再重试，避免用户被一个已经关掉的
+ * 127.0.0.1:7890 卡到只能重启应用。
+ */
+const PROXY_FAIL_CODES = new Set([-130, -102, -105, -106, -109, -118]);
+
+function bridgeLoadMessage(code, desc, extra = '') {
+  return `无法打开 Steam 社区页（${code} ${desc}）${extra ? `；${extra}` : ''}；请检查网络或代理设置`;
+}
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
@@ -436,6 +449,8 @@ class Channel {
     this.readyPromise = new Promise((resolve, reject) => {
       let settled = false;
       let reloaded = false;
+      let proxyRetried = false;
+      let proxyNote = '';
       let timer = null;
 
       const settle = (err) => {
@@ -481,7 +496,67 @@ class Channel {
         if (isMainFrame === false) return;
         // -3 = ERR_ABORTED：主动重载/跳转打断上一次导航，不是网络失败
         if (code === -3) return;
-        settle(mkErr('E_BRIDGE_LOAD', `无法打开 Steam 社区页（${code} ${desc}），请检查网络或代理设置`));
+
+        // 首次代理类错误：探测当前代理，若无人在监听就临时切直连重试一次。
+        // 这样「Clash 关了但 Chromium 还走 7890」不用重启应用也能恢复。
+        if (!proxyRetried && PROXY_FAIL_CODES.has(code)) {
+          proxyRetried = true;
+          (async () => {
+            let info = null;
+            try {
+              info = await session.diagnoseProxy(this.steamId);
+            } catch {
+              /* 探测失败不影响重试 */
+            }
+            if (info && info.proxy) {
+              proxyNote =
+                info.reachable === false
+                  ? `代理 ${info.proxy} 连不上（端口未监听）`
+                  : info.reachable === true
+                    ? `代理 ${info.proxy} 连接异常`
+                    : `代理 ${info.proxy} 请求失败`;
+            }
+            logger.warn('会话通道加载失败，临时改用直连重试', {
+              code,
+              desc,
+              steamId: this.steamId || '',
+              proxy: (info && info.proxy) || '',
+              reachable: info ? info.reachable : null,
+            });
+            try {
+              await session.forceDirect(this.steamId);
+            } catch {
+              /* 切换失败也继续重试，至少清掉一次旧配置 */
+            }
+            if (this.win !== w || settled) return;
+            try {
+              await w.loadURL(entry);
+            } catch (err) {
+              settle(
+                mkErr(
+                  'E_BRIDGE_LOAD',
+                  bridgeLoadMessage(
+                    code,
+                    desc,
+                    `${proxyNote ? proxyNote + '，' : ''}改用直连仍失败：${err.message}`
+                  )
+                )
+              );
+            }
+          })();
+          return;
+        }
+
+        settle(
+          mkErr(
+            'E_BRIDGE_LOAD',
+            bridgeLoadMessage(
+              code,
+              desc,
+              proxyRetried ? `${proxyNote ? proxyNote + '，' : ''}已临时改用直连仍失败` : ''
+            )
+          )
+        );
       });
 
       const entry = this.startUrl || (this.role === 'write' ? MARKET_HOME : COMMUNITY_HOME);

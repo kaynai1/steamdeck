@@ -2,6 +2,7 @@
 
 const { BrowserWindow, Menu, session: electronSession } = require('electron');
 const fs = require('fs');
+const net = require('net');
 const path = require('path');
 const store = require('./store');
 const logger = require('./logger');
@@ -48,9 +49,103 @@ function ses(steamId) {
   if (!s) {
     s = electronSession.fromPartition(partition);
     s.__proxyMode = null;
+    s.__partition = partition;
     knownSessions.set(partition, s);
   }
   return s;
+}
+
+/**
+ * 直连兜底（临时）。
+ *
+ * 典型场景：Clash / v2rayN 退出后，Windows 的「使用代理服务器」已经关掉，
+ * 但 Chromium 仍缓存着启动时读到的 127.0.0.1:7890，所有请求直接报
+ * -130 ERR_PROXY_CONNECTION_FAILED。用户什么都没配，却一直连不上。
+ *
+ * 通道加载失败时探测到代理不可达，就临时把该账号的分区切成直连并重试。
+ * 只影响内存里的运行状态，不改设置、不重启应用；10 分钟后自动恢复跟随设置。
+ */
+const DIRECT_FALLBACK_MS = 10 * 60 * 1000;
+const directFallbacks = new Map(); // partition -> 到期时间戳
+
+function directFallbackActive(partition) {
+  const until = directFallbacks.get(partition) || 0;
+  if (until > Date.now()) return true;
+  if (until) directFallbacks.delete(partition);
+  return false;
+}
+
+function clearDirectFallbacks() {
+  directFallbacks.clear();
+}
+
+/** 把 "127.0.0.1:7890" / "[::1]:7890" 拆成 host + port */
+function splitHostPort(value) {
+  const str = String(value || '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
+  const m = /^\[([^\]]+)\]:(\d+)$/.exec(str) || /^([^:\s]+):(\d+)$/.exec(str);
+  if (!m) return null;
+  const port = Number(m[2]);
+  if (!Number.isInteger(port) || port <= 0 || port > 65535) return null;
+  return { host: m[1], port };
+}
+
+/** 只测 TCP 端口是否有人监听，不发任何请求，不泄露账号信息 */
+function probeTcp(host, port, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let done = false;
+    let sock = null;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      try {
+        sock.destroy();
+      } catch {
+        /* ignore */
+      }
+      resolve(ok);
+    };
+    try {
+      sock = net.connect({ host, port });
+    } catch {
+      resolve(false);
+      return;
+    }
+    sock.setTimeout(timeoutMs, () => finish(false));
+    sock.once('connect', () => finish(true));
+    sock.once('error', () => finish(false));
+  });
+}
+
+/**
+ * 解析该账号分区对目标地址实际会用的代理，并判断端口是否可达。
+ * 用于加载失败时把「-130」翻译成「代理 127.0.0.1:7890 连不上」。
+ */
+async function diagnoseProxy(steamId, target = 'https://steamcommunity.com/') {
+  const s = ses(steamId);
+  await ensureProxy(s);
+  let rule = '';
+  try {
+    rule = String((await s.resolveProxy(target)) || '');
+  } catch (e) {
+    return { rule: '', proxy: '', reachable: null, error: (e && e.message) || '代理解析失败' };
+  }
+  const m = /(PROXY|HTTPS|SOCKS5?)\s+([^\s;]+)/i.exec(rule);
+  if (!m) return { rule: rule || 'DIRECT', proxy: '', reachable: null };
+  // 去掉 user:pass@，代理凭证不写日志、不进提示
+  const endpoint = m[2].replace(/^[^@/]*@/, '');
+  const hp = splitHostPort(endpoint);
+  if (!hp) return { rule, proxy: endpoint, reachable: null };
+  const reachable = await probeTcp(hp.host, hp.port);
+  return { rule, proxy: `${hp.host}:${hp.port}`, reachable };
+}
+
+/** 通道失败时临时改直连（不改设置），返回是否切换成功 */
+async function forceDirect(steamId) {
+  const s = ses(steamId);
+  directFallbacks.set(s.__partition, Date.now() + DIRECT_FALLBACK_MS);
+  s.__proxyMode = null;
+  await ensureProxy(s);
+  return { partition: s.__partition, until: directFallbacks.get(s.__partition) };
 }
 
 /**
@@ -59,10 +154,14 @@ function ses(steamId) {
  */
 async function ensureProxy(s) {
   const rule = String(store.getSettings().loginProxy || '').trim();
-  const mode = rule ? `fixed:${rule}` : 'system';
+  const fallback = directFallbackActive(s.__partition);
+  // 直连兜底优先于设置：直到到期或用户重新应用代理
+  const mode = fallback ? 'direct:fallback' : rule ? `fixed:${rule}` : 'system';
   if (s.__proxyMode === mode) return;
   try {
-    if (rule) {
+    if (fallback) {
+      await s.setProxy({ mode: 'direct' });
+    } else if (rule) {
       await s.setProxy({ mode: 'fixed_servers', proxyRules: rule });
     } else {
       await s.setProxy({ mode: 'system' });
@@ -308,6 +407,8 @@ function loginErrorPageHtml(errorCode, errorDescription, extraNote = '') {
  */
 async function applyProxy() {
   const rule = String(store.getSettings().loginProxy || '').trim();
+  // 用户主动改/重新应用代理：撤销临时的直连兜底，按设置来
+  clearDirectFallbacks();
   try {
     // 所有已创建的分区（含每个账号的分区）都要应用，否则多账号下
     // 只有当前账号走代理、其它账号的请求仍然直连。
@@ -1032,6 +1133,8 @@ module.exports = {
   readStoreCookies,
   authFetch,
   applyProxy,
+  diagnoseProxy,
+  forceDirect,
   partitionFor,
   preparePartition,
   currentSteamId,
