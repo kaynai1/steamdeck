@@ -3,6 +3,7 @@
 const store = require('./store');
 const logger = require('./logger');
 const dict = require('./gameZhDict');
+const client = require('./net/client');
 
 /**
  * AppID → 中文游戏名
@@ -62,9 +63,10 @@ async function fetchBatch(ids) {
     'https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=' +
     encodeURIComponent(JSON.stringify(input));
 
-  const res = await fetch(url, {
+  const res = await client.publicFetch(url, {
+    label: 'names.store',
+    timeoutMs: 12000,
     headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-    signal: AbortSignal.timeout(12000),
   });
   if (!res.ok) throw new Error(`商店接口返回 ${res.status}`);
   const json = await res.json();
@@ -202,9 +204,10 @@ async function storeSearchOne(title) {
     'https://store.steampowered.com/api/storesearch/?term=' +
     encodeURIComponent(title) +
     '&l=english&cc=cn';
-  const res = await fetch(url, {
+  const res = await client.publicFetch(url, {
+    label: 'names.search',
+    timeoutMs: 10000,
     headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-    signal: AbortSignal.timeout(10000),
   });
   if (!res.ok) throw new Error(`商店搜索返回 ${res.status}`);
   const json = await res.json();

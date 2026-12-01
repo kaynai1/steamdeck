@@ -13,6 +13,7 @@
  */
 
 const storeSearch = require('./storeSearch');
+const client = require('./net/client');
 
 /** 内置热门清单（偏交易/挂卡用户关心的游戏 + 大众热门） */
 const POPULAR = [
@@ -55,9 +56,10 @@ async function fetchJsonRetry(url, retries = 2, timeoutMs = 9000) {
   let lastErr = null;
   for (let i = 0; i <= retries; i++) {
     try {
-      const r = await fetch(url, {
+      const r = await client.publicFetch(url, {
+        label: 'stats.ccu',
+        timeoutMs,
         headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return r.json();

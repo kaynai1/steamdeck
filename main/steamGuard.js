@@ -68,10 +68,11 @@ let offsetAt = 0;
 async function timeOffset() {
   if (Date.now() - offsetAt < 10 * 60 * 1000) return cachedOffset;
   try {
-    const res = await fetch('https://api.steampowered.com/ITwoFactorService/QueryTime/v1/', {
+    const res = await net.publicFetch('https://api.steampowered.com/ITwoFactorService/QueryTime/v1/', {
+      label: 'time.offset',
+      timeoutMs: 6000,
       method: 'POST',
       headers: { 'Content-Length': '0' },
-      signal: AbortSignal.timeout(6000),
     });
     const json = await res.json();
     const server = Number(json && json.response && json.response.server_time);
@@ -203,6 +204,7 @@ async function getConfirmations(steamId, identitySecret) {
 
   const res = await net.communityGet(u.toString(), {
     label: 'conf.list',
+    steamId,
     headers: {
       Accept: 'application/json, text/javascript, */*; q=0.01',
       'X-Requested-With': 'XMLHttpRequest',
@@ -240,6 +242,7 @@ async function allowOne(steamId, identitySecret, conf, time, index) {
 
   const res = await net.communityGet(u.toString(), {
     label: 'conf.allow',
+    steamId,
     headers: {
       Accept: 'application/json, text/javascript, */*; q=0.01',
       'X-Requested-With': 'XMLHttpRequest',

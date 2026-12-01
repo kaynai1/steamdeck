@@ -883,6 +883,14 @@
     </div>
     <div class="fld-hint">成交历史与每日行情会自动存到本地。Steam 只给有限页，归档后才有完整历史；数据在 userData\archive 目录。</div>
 
+    <div class="set-sec">接口健康</div>
+    <div class="fld-hint">最近 1 小时按接口统计的成功率、P95 与 429 次数，以及各接口令牌桶的实时状态。数据只在内存里，重启清零。</div>
+    <div class="rowx" style="gap:8px;margin:6px 0">
+      <button class="btn s" id="netHealthRefresh" style="flex:1;justify-content:center">刷新指标</button>
+      <button class="btn s" id="netProbeBtn" style="flex:1;justify-content:center">接口自检</button>
+    </div>
+    <div id="netHealthBox" class="net-health"><div class="nh-empty">打开设置时自动读取…</div></div>
+
     <div class="set-sec">版本更新</div>
     <label class="fld"><span>启动时自动检查更新（默认从 GitHub Releases 检查）</span>
       <input id="setUpdateAuto" type="checkbox" />

@@ -74,6 +74,7 @@ async function checkOnce(opts = {}) {
   try {
     const res = await net.communityGet('https://steamcommunity.com/my/', {
       label: 'session.watch',
+      steamId: ses.steamId,
       headers: { Accept: 'text/html,application/xhtml+xml' },
     });
     const text = await res.text();

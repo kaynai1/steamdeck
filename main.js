@@ -534,7 +534,7 @@ ipcMain.handle('app:openExternal', wrap(async (url) => {
 }));
 
 ipcMain.handle('session:openMobileConf', wrap(async () => {
-  session.openMobileConfWindow(win);
+  await session.openMobileConfWindow(win);
   return true;
 }));
 
@@ -739,10 +739,10 @@ ipcMain.handle('session:state', wrap(async () => session.listSessions()));
 ipcMain.handle('session:logout', wrap(async (steamId) => session.dropSession(steamId)));
 
 // 会话自检：判断"登录了却拉不到数据"到底卡在哪一步（返回不含 Cookie 明文）
-ipcMain.handle('session:diag', wrap(async () => bridge.diagnose()));
-ipcMain.handle('session:bridgeRefresh', wrap(async () => bridge.refresh()));
-ipcMain.handle('session:bridgeShow', wrap(async () => bridge.showWindow()));
-ipcMain.handle('session:bridgeHide', wrap(async () => bridge.hideWindow()));
+ipcMain.handle('session:diag', wrap(async () => bridge.diagnose(await session.currentSteamId())));
+ipcMain.handle('session:bridgeRefresh', wrap(async () => bridge.refresh(null, { steamId: await session.currentSteamId() })));
+ipcMain.handle('session:bridgeShow', wrap(async () => bridge.showWindow(await session.currentSteamId())));
+ipcMain.handle('session:bridgeHide', wrap(async () => bridge.hideWindow(await session.currentSteamId())));
 
 /* ---------------------------------- 库存 ---------------------------------- */
 
@@ -777,7 +777,12 @@ ipcMain.handle('market:stats', wrap(async () => market.queueStats()));
 ipcMain.handle('net:stats', wrap(async () => ({
   limiter: require('./main/net/limiter').snapshot(),
   metrics: require('./main/net/metrics').snapshot(),
+  bridge: require('./main/steamBridge').queueStats(),
 })));
+ipcMain.handle('net:probe', wrap(async (steamId) => {
+  const id = steamId || (await session.currentSteamId());
+  return require('./main/net/probe').run(id);
+}));
 // 当前网页登录账号在 Steam 市场上的全部买卖记录（含用其它方式成交的）
 ipcMain.handle('market:myHistory', wrap(async (force) =>
   require('./main/marketHistory').myHistory({ force: !!force })));

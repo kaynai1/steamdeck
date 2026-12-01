@@ -18,6 +18,7 @@
  */
 
 const session = require('./session');
+const client = require('./net/client');
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
@@ -32,10 +33,11 @@ function sleep(ms) {
 
 /** 跟到 GamerPower 链接的最终地址 */
 async function resolveUrl(url) {
-  const res = await fetch(url, {
+  const res = await client.publicFetch(url, {
+    label: 'claim.resolve',
+    timeoutMs: 20000,
     redirect: 'follow',
     headers: { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9' },
-    signal: AbortSignal.timeout(20000),
   });
   // 有些站会拦脚本请求，但只要拿到了最终地址就够了
   return res.url || url;

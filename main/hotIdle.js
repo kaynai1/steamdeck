@@ -17,6 +17,7 @@
 const store = require('./store');
 const logger = require('./logger');
 const dict = require('./gameZhDict');
+const client = require('./net/client');
 const storeSearch = require('./storeSearch');
 
 const CHARTS_URL = 'https://store.steampowered.com/api/featuredcategories?cc=cn&l=schinese';
@@ -50,9 +51,10 @@ async function fetchRetry(url, timeoutMs, retries = 1) {
   let lastErr = null;
   for (let i = 0; i <= retries; i++) {
     try {
-      const r = await fetch(url, {
+      const r = await client.publicFetch(url, {
+        label: 'hotidle.fetch',
+        timeoutMs,
         headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       return r;

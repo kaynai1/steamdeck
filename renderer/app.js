@@ -631,6 +631,7 @@ function openDrawer() {
   fillSettingsForm();
   drawer?.classList.add('on');
   drawerMask?.classList.add('on');
+  loadNetHealth();
 }
 
 function closeDrawer() {
@@ -641,6 +642,144 @@ function closeDrawer() {
 $('#btnSettings').onclick = openDrawer;
 $('#drawerClose').onclick = closeDrawer;
 if (drawerMask) drawerMask.onclick = closeDrawer;
+
+/* ------------------------------ 接口健康 ------------------------------ */
+
+function nhEl(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = String(text);
+  return node;
+}
+
+function nhBlock(title, isEmpty, emptyText, rows) {
+  const block = nhEl('div', 'nh-block');
+  block.appendChild(nhEl('div', 'nh-title', title));
+  if (isEmpty) {
+    block.appendChild(nhEl('div', 'nh-empty', emptyText));
+    return block;
+  }
+  for (const r of rows) {
+    const row = nhEl('div', 'nh-row');
+    row.appendChild(nhEl('span', 'nh-name', r.name));
+    row.appendChild(nhEl('span', 'nh-meta' + (r.tone ? ' nh-' + r.tone : ''), r.meta));
+    if (r.title) row.title = r.title;
+    block.appendChild(row);
+  }
+  return block;
+}
+
+function nhMs(v) {
+  const n = Number(v) || 0;
+  if (n >= 10000) return Math.round(n / 1000) + 's';
+  if (n >= 1000) return (n / 1000).toFixed(1) + 's';
+  return Math.round(n) + 'ms';
+}
+
+async function loadNetHealth() {
+  const box = $('#netHealthBox');
+  if (!box) return;
+  const r = await call(SD.net.stats(), { silent: true, noLog: true });
+  box.innerHTML = '';
+  if (!r.ok) {
+    box.appendChild(nhEl('div', 'nh-empty', '读取失败：' + (r.message || '未知错误')));
+    return;
+  }
+  const data = r.data || {};
+  const metrics = data.metrics || {};
+  const limiter = data.limiter || {};
+  const bridge = data.bridge || {};
+
+  const labels = Object.entries(metrics).sort((a, b) => (b[1].count || 0) - (a[1].count || 0));
+  box.appendChild(
+    nhBlock(
+      `接口（${labels.length}）`,
+      !labels.length,
+      '本次启动还没有请求记录。',
+      labels.map(([label, m]) => {
+        const rate = m.count ? Math.round((m.ok / m.count) * 100) : 0;
+        const tone = rate >= 95 ? 'ok' : rate >= 80 ? 'warn' : 'bad';
+        return {
+          name: label,
+          meta:
+            `${rate}% · P95 ${nhMs(m.p95Ms)} · 429 ${m.status429}` +
+            (m.lastCode ? ` · ${m.lastCode}` : ''),
+          tone,
+          title: m.lastError || '',
+        };
+      })
+    )
+  );
+
+  const kinds = Object.entries(limiter);
+  box.appendChild(
+    nhBlock(
+      '限速令牌桶',
+      !kinds.length,
+      '还没有触发过限速。',
+      kinds.map(([kind, b]) => ({
+        name: kind,
+        meta:
+          `${b.ratePerMin}/分 · 等待 ${b.waiting} · 处罚 ${b.penalties}` +
+          (b.pausedMs ? ` · 暂停 ${nhMs(b.pausedMs)}` : ''),
+        tone: b.pausedMs ? 'warn' : '',
+      }))
+    )
+  );
+
+  const chans = bridge.channels || [];
+  box.appendChild(
+    nhBlock(
+      `会话通道（${chans.length}）`,
+      false,
+      '',
+      chans.map((c) => ({
+        name: c.partition,
+        meta: `${c.state}${c.busy ? ' · 忙' : ''} · 排队 ${c.queued}`,
+        tone: c.state === 'ready' ? 'ok' : c.state === 'loading' ? 'warn' : '',
+      }))
+    )
+  );
+}
+
+async function runNetProbe() {
+  const box = $('#netHealthBox');
+  const btn = $('#netProbeBtn');
+  if (!box || !btn || btn.disabled) return;
+  btn.disabled = true;
+  const oldLabel = btn.textContent;
+  btn.textContent = '自检中…';
+  try {
+    const r = await call(SD.net.probe(), { silent: true, noLog: true });
+    if (!r.ok) {
+      toast(r.message || '自检失败', true);
+      return;
+    }
+    await loadNetHealth();
+    const rows = (r.data && r.data.rows) || [];
+    const wrap = nhEl('div', 'nh-block');
+    wrap.appendChild(nhEl('div', 'nh-title', '自检结果'));
+    for (const row of rows) {
+      const line = nhEl('div', 'nh-row');
+      line.appendChild(nhEl('span', 'nh-name', row.name));
+      line.appendChild(
+        nhEl(
+          'span',
+          'nh-meta ' + (row.ok ? 'nh-ok' : 'nh-bad'),
+          `${row.ok ? '正常' : '失败'} · ${nhMs(row.ms)} · ${row.message || ''}`
+        )
+      );
+      wrap.appendChild(line);
+    }
+    box.insertBefore(wrap, box.firstChild);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldLabel;
+  }
+}
+
+$('#netHealthRefresh')?.addEventListener('click', () => loadNetHealth());
+$('#netProbeBtn')?.addEventListener('click', runNetProbe);
 
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && drawer?.classList.contains('on')) {

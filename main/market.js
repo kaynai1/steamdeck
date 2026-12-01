@@ -141,11 +141,10 @@ async function fetchPriceOverviewInner(appId, hashName, opts = {}) {
     // 超时从真正发出请求时开始算，不能包含排队等令牌的时间。
     // 走 Electron 的 net.fetch（Chromium 网络栈 + 登录分区），
     // 设置里的 loginProxy 才会对查价生效；Node 的全局 fetch 不走代理。
-    res = await client.steamFetch(
-      url.toString(),
-      { ...directInit, signal: AbortSignal.timeout(8000) },
-      true
-    );
+    res = await client.steamFetch(url.toString(), {
+      ...directInit,
+      signal: AbortSignal.timeout(8000),
+    });
   } catch (err) {
     directErr = err;
   }

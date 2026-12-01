@@ -24,21 +24,22 @@ const { classify } = require('./errors');
 
 const DEFAULT_TIMEOUT_MS = 20000;
 
-/** persist:steam 分区；net.fetch 带上它才会走登录窗口配置的代理 */
-function partitionSession() {
+/**
+ * 账号分区；net.fetch 带上它才会用该账号的 Cookie 和登录代理。
+ * opts.steamId 为空时使用旧单分区 persist:steam（当前账号）。
+ */
+async function partitionSession(steamId) {
   try {
-    if (electron.session && typeof electron.session.fromPartition === 'function') {
-      return electron.session.fromPartition(session.LOGIN_PARTITION);
-    }
+    return await session.preparePartition(steamId);
   } catch {
-    /* ignore */
+    return null;
   }
-  return null;
 }
 
-function steamFetch(url, init, useSession) {
+async function steamFetch(url, init, opts = {}) {
   if (electron.net && typeof electron.net.fetch === 'function') {
-    const ses = useSession ? partitionSession() : null;
+    const useSession = opts && opts.session !== false;
+    const ses = useSession ? await partitionSession(opts && opts.steamId) : null;
     return electron.net.fetch(url, ses ? { ...init, session: ses } : init);
   }
   // 极老的 Electron 没有 net.fetch，退回 Node 的 fetch（不走分区代理）
@@ -74,6 +75,7 @@ function communityGet(url, opts = {}) {
   return track(opts.label || 'community.get', async () => {
     if (opts.limit) await limiter.acquire(opts.limit, opts.priority);
     const res = await bridge.request(url, {
+      steamId: opts.steamId,
       method: opts.method || 'GET',
       headers: opts.headers,
       body: opts.body,
@@ -92,6 +94,7 @@ function communityForm(url, fields, opts = {}) {
   return track(opts.label || 'community.post', async () => {
     if (opts.limit) await limiter.acquire(opts.limit, opts.priority);
     const res = await bridge.postForm(url, fields, {
+      steamId: opts.steamId,
       headers: opts.headers,
       timeoutMs: opts.timeoutMs,
     });
@@ -117,7 +120,10 @@ function publicFetch(url, opts = {}) {
       signal: AbortSignal.timeout(timeoutMs),
     };
     if (opts.body !== undefined && opts.body !== null) init.body = opts.body;
-    const res = await steamFetch(url, init, opts.session !== false);
+    const res = await steamFetch(url, init, {
+      steamId: opts.steamId,
+      session: opts.session !== false,
+    });
     if (res && res.status === 429 && opts.limit) {
       limiter.penalize(opts.limit, opts.retryAfterMs);
     }
@@ -125,10 +131,23 @@ function publicFetch(url, opts = {}) {
   });
 }
 
+/**
+ * 用指定账号的分区直接发请求（Chromium 自动带 Cookie，不需要手拼 Cookie 头）。
+ * 主要给体检用：每个账号用自己的分区，结论才不会互相污染。
+ */
+function accountFetch(steamId, url, opts = {}) {
+  return publicFetch(url, {
+    ...opts,
+    steamId,
+    label: opts.label || 'account.fetch',
+  });
+}
+
 module.exports = {
   communityGet,
   communityForm,
   publicFetch,
+  accountFetch,
   steamFetch,
   partitionSession,
   DEFAULT_TIMEOUT_MS,

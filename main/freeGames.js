@@ -1,5 +1,7 @@
 'use strict';
 
+const client = require('./net/client');
+
 /**
  * 免费游戏聚合（Steam / Epic / GOG）
  *
@@ -29,9 +31,10 @@ function errText(err) {
 }
 
 async function getJson(url, timeout = 12000) {
-  const res = await fetch(url, {
+  const res = await client.publicFetch(url, {
+    label: 'freegames.fetch',
+    timeoutMs: timeout,
     headers: { 'User-Agent': UA, Accept: 'application/json' },
-    signal: AbortSignal.timeout(timeout),
   });
   if (!res.ok) {
     throw Object.assign(new Error(`HTTP ${res.status}`), { code: 'E_HTTP' });

@@ -18,6 +18,7 @@ const store = require('./store');
 const logger = require('./logger');
 const accounts = require('./steamAccounts');
 const session = require('./session');
+const net = require('./net/client');
 const notify = require('./notify');
 
 const UA =
@@ -35,18 +36,6 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/** 读取这个号保存的社区 Cookie（登录成功时存进加密区的备份） */
-function savedCookies(steamId) {
-  try {
-    const raw = store.readSecret(`cookies:${steamId}`);
-    if (!raw) return null;
-    const c = JSON.parse(raw);
-    return c && c.steamLoginSecure ? c : null;
-  } catch {
-    return null;
-  }
-}
-
 function hasGuard(steamId) {
   try {
     return !!store.readSecret(`guard:${steamId}`);
@@ -55,22 +44,20 @@ function hasGuard(steamId) {
   }
 }
 
-/** 用某个号自己的 Cookie 请求一次个人主页，判断会话是否有效 */
-async function checkCookies(cookies) {
-  const header = Object.entries(cookies)
-    .map(([k, v]) => `${k}=${v}`)
-    .join('; ');
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 15000);
+/** 用某个号自己的分区请求一次个人主页，判断会话是否有效 */
+async function checkCookies(steamId) {
   try {
-    const res = await fetch('https://steamcommunity.com/my/profile?l=schinese', {
+    // 分区里的 Cookie 由 Chromium 自动带上；不再手拼 Cookie 头，
+    // 也就不会出现"存档 Cookie 和分区 Cookie 不是同一份"的问题。
+    const res = await net.accountFetch(steamId, 'https://steamcommunity.com/my/profile?l=schinese', {
+      label: 'health.profile',
+      priority: 'background',
       redirect: 'manual',
+      timeoutMs: 15000,
       headers: {
-        Cookie: header,
         'User-Agent': UA,
         'Accept-Language': 'zh-CN,zh;q=0.9',
       },
-      signal: ctrl.signal,
     });
     const loc = String(res.headers.get('location') || '');
     if (res.status >= 300 && res.status < 400) {
@@ -85,15 +72,13 @@ async function checkCookies(cookies) {
     if (res.ok) return { ok: true, text: '会话有效' };
     return { ok: false, text: `Steam 返回 HTTP ${res.status}` };
   } catch (err) {
-    const timeout = err && err.name === 'AbortError';
+    const timeout = err && (err.name === 'TimeoutError' || err.code === 'E_NET_TIMEOUT');
     // network 标记给渲染层用：网络不通不等于 Cookie 失效，别把它排进批量登录队列
     return {
       ok: false,
       network: true,
       text: timeout ? '检查超时（网络或代理问题）' : `网络失败：${err.message}`,
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -113,23 +98,23 @@ const RESTRICT_PATTERNS = [
  * 有会话不等于能卖：红信、令牌未满 7 天、市场限制都会让挂单全部失败，
  * 但 /my/profile 仍然返回 200。这里直接读挂单接口的判断结果。
  */
-async function checkMarket(cookies) {
-  const header = Object.entries(cookies)
-    .map(([k, v]) => `${k}=${v}`)
-    .join('; ');
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 15000);
+async function checkMarket(steamId) {
   try {
-    const res = await fetch('https://steamcommunity.com/market/mylistings?norender=1&count=1', {
-      redirect: 'manual',
-      headers: {
-        Cookie: header,
-        'User-Agent': UA,
-        'Accept-Language': 'zh-CN,zh;q=0.9',
-        Accept: 'application/json, text/html;q=0.8',
-      },
-      signal: ctrl.signal,
-    });
+    const res = await net.accountFetch(
+      steamId,
+      'https://steamcommunity.com/market/mylistings?norender=1&count=1',
+      {
+        label: 'health.market',
+        priority: 'background',
+        redirect: 'manual',
+        timeoutMs: 15000,
+        headers: {
+          'User-Agent': UA,
+          'Accept-Language': 'zh-CN,zh;q=0.9',
+          Accept: 'application/json, text/html;q=0.8',
+        },
+      }
+    );
     if (res.status >= 300 && res.status < 400) {
       const loc = String(res.headers.get('location') || '');
       if (/\/login|signin/i.test(loc)) {
@@ -162,15 +147,13 @@ async function checkMarket(cookies) {
     if (res.ok) return { ok: true, restricted: false, text: '市场可用' };
     return { ok: false, restricted: false, text: `市场接口返回 HTTP ${res.status}` };
   } catch (err) {
-    const timeout = err && err.name === 'AbortError';
+    const timeout = err && (err.name === 'TimeoutError' || err.code === 'E_NET_TIMEOUT');
     return {
       ok: false,
       restricted: false,
       network: true,
       text: timeout ? '市场检查超时（网络或代理问题）' : `市场检查失败：${err.message}`,
     };
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -181,13 +164,14 @@ async function check() {
   const rows = [];
 
   for (const u of scan.users) {
-    const cookies = savedCookies(u.steamId);
+    // 只认这个账号自己的分区；分区丢失时会用加密备份自动恢复
+    const ses = await session.getSession(u.steamId).catch(() => null);
     const row = {
       steamId: u.steamId,
       name: u.personaName || u.accountName || u.steamId,
       accountName: u.accountName || '',
       online: u.steamId === liveId,
-      hasSession: !!cookies,
+      hasSession: !!ses,
       guard: hasGuard(u.steamId),
       ssfn: (u.ssfnFiles || []).length,
       autoLogin: !!u.allowAutoLogin,
@@ -196,11 +180,11 @@ async function check() {
       ok: false,
       issue: '',
     };
-    if (cookies) {
-      row.cookie = await checkCookies(cookies);
+    if (ses) {
+      row.cookie = await checkCookies(u.steamId);
       await sleep(400);
       if (row.cookie.ok) {
-        row.market = await checkMarket(cookies);
+        row.market = await checkMarket(u.steamId);
         await sleep(400);
       } else {
         row.market = { ok: false, restricted: false, text: '会话无效，未检查市场' };

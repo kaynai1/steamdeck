@@ -34,6 +34,7 @@ async function hit(id, appId, ctx, extra) {
 
   const res = await net.communityGet(url.toString(), {
     label: 'inventory',
+    steamId: id,
     headers: { Accept: 'application/json, text/plain, */*' },
   });
 

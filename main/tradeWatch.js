@@ -13,6 +13,7 @@ const path = require('path');
 const store = require('./store');
 const logger = require('./logger');
 const notify = require('./notify');
+const client = require('./net/client');
 
 const FIRST_DELAY = 3 * 60 * 1000;
 const NOTIFY_GAP = 3 * 60 * 60 * 1000;
@@ -84,7 +85,11 @@ async function checkOnce(opts = {}) {
       'https://api.steampowered.com/IEconService/GetTradeOffers/v1/' +
       `?key=${encodeURIComponent(opt.apiKey)}` +
       '&get_received_offers=1&active_only=1&get_descriptions=0&language=schinese';
-    const res = await withTimeout(fetch(url, { method: 'GET' }), 30000, '读取交易报价');
+    const res = await withTimeout(
+      client.publicFetch(url, { label: 'trade.offers', timeoutMs: 30000, method: 'GET' }),
+      30000,
+      '读取交易报价'
+    );
     if (!res.ok) {
       throw Object.assign(new Error(`Steam Web API 返回 HTTP ${res.status}（Key 是否正确？）`), {
         code: 'E_TRADE_HTTP',

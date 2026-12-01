@@ -8,6 +8,7 @@ const store = require('./store');
 const registry = require('./appRegistry');
 const imageProxy = require('./imageProxy');
 const appNames = require('./appNames');
+const client = require('./net/client');
 
 /**
  * 游戏库识别 + 封面
@@ -203,7 +204,11 @@ async function fetchOwnedGames(steamId, apiKey) {
         `https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key=${encodeURIComponent(key)}` +
         `&steamid=${encodeURIComponent(steamId)}&include_appinfo=1&include_played_free_games=1`;
 
-      const res = await fetch(url, { headers: { Accept: 'application/json' } });
+      const res = await client.publicFetch(url, {
+        label: 'library.api',
+        timeoutMs: 15000,
+        headers: { Accept: 'application/json' },
+      });
       if (res.ok) {
         const json = await res.json();
         const games = (json.response && json.response.games) || [];

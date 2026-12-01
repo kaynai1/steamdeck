@@ -42,8 +42,8 @@ function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-async function buildCookieHeader() {
-  const ses = await session.getSession();
+async function buildCookieHeader(steamId) {
+  const ses = await session.getSession(steamId);
   if (!ses || !ses.cookies || !ses.cookies.steamLoginSecure) {
     throw Object.assign(
       new Error('没有可用的登录会话。请先在账号管理里完成网页登录，上架必须带登录 Cookie。'),
@@ -56,7 +56,7 @@ async function buildCookieHeader() {
       .map(([k, v]) => `${k}=${v}`)
       .join('; '),
     sessionId: ses.cookies.sessionid,
-    steamId: ses.steamId,
+    steamId: ses.steamId || steamId || '',
   };
 }
 
@@ -200,6 +200,7 @@ async function sellOne(ctx, row) {
     },
     {
       label: 'market.sell',
+      steamId: ctx.steamId,
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         'X-Requested-With': 'XMLHttpRequest',
@@ -310,14 +311,14 @@ async function runQueue(payload) {
     return { ...built, executed: [], message: '没有可执行的物品（全部被拦截）' };
   }
 
-  const ctx = await buildCookieHeader();
+  const ctx = await buildCookieHeader(steamId);
 
   // 上架前先把社区通道刷新一次：让 Steam 重新下发 sessionid，
   // 页面里的 g_sessionID 与 Cookie 必然同源，避免长时间挂着的旧页面导致 Session mismatch
   try {
     // 打开市场页而不是社区首页：Steam 会按市场上下文下发 sessionid，
     // 页面上的 g_sessionID 就是 sellitem 该用的那个值
-    await bridge.refresh('https://steamcommunity.com/market/');
+    await bridge.refresh('https://steamcommunity.com/market/', { steamId });
   } catch { /* 刷新失败不阻断，后续仍会尝试 */ }
 
   running = true;
@@ -368,7 +369,7 @@ async function runQueue(payload) {
             refreshed = true;
             emitProgress({ state: 'running', message: `会话已失效，刷新后重试：${row.name}` });
             try {
-              await bridge.refresh();
+              await bridge.refresh(null, { steamId });
             } catch { /* 刷新失败就按原错误继续走后面逻辑 */ }
             continue;
           }
@@ -558,11 +559,12 @@ function buildListingsUrl({ appId, start = 0 }) {
   return url.toString();
 }
 
-async function getListingsJson(url) {
-  // 走 bridge 让 Cookie 按域自动匹配。
+async function getListingsJson(url, steamId) {
+  // 走 bridge 让 Cookie 按域自动匹配；steamId 决定使用哪个账号的分区。
   // 曾经这里返回 400：用错域的凭证请求社区接口，Steam 判定会话无效。
   const res = await net.communityGet(url, {
     label: 'market.listings',
+    steamId,
     headers: {
       Accept: 'application/json, text/javascript, */*; q=0.01',
       'X-Requested-With': 'XMLHttpRequest',
@@ -585,12 +587,12 @@ async function syncListings(ctx, appId = null) {
   let scopeAppId = appId ? Number(appId) : null;
   let first;
   try {
-    first = await getListingsJson(buildListingsUrl({ appId: scopeAppId }));
+    first = await getListingsJson(buildListingsUrl({ appId: scopeAppId }), ctx.steamId);
   } catch (err) {
     if (scopeAppId === null && err.status === 400) {
       // 不带 appid 被拒：退回 730 的旧参数，至少能拿到 CS2 那部分，不让整页不可用
       scopeAppId = 730;
-      first = await getListingsJson(buildListingsUrl({ appId: scopeAppId }));
+      first = await getListingsJson(buildListingsUrl({ appId: scopeAppId }), ctx.steamId);
     } else {
       throw err;
     }
@@ -657,7 +659,7 @@ async function syncListings(ctx, appId = null) {
     await sleep(700);
     let json;
     try {
-      json = await getListingsJson(buildListingsUrl({ appId: scopeAppId, start: collected }));
+      json = await getListingsJson(buildListingsUrl({ appId: scopeAppId, start: collected }), ctx.steamId);
     } catch {
       break; // 翻页失败就用手上已有的，不把整次同步判为失败
     }
@@ -675,7 +677,7 @@ async function syncListings(ctx, appId = null) {
 
 /** 获取当前账号的挂单列表（给"市场挂单"页用） */
 async function fetchMyListings(steamId, appId = null) {
-  const ctx = await buildCookieHeader();
+  const ctx = await buildCookieHeader(steamId);
   const r = await syncListings(ctx, appId);
   return {
     steamId: ctx.steamId,
@@ -717,12 +719,12 @@ async function removeListing(steamId, listingId) {
 
   const post = async () => {
     // 只发 sessionid（由通道页面自己补上），和 Steam 网页发的表单完全一致
-    const r = await net.communityForm(url, {}, { ...opts, label: 'market.remove' });
+    const r = await net.communityForm(url, {}, { ...opts, label: 'market.remove', steamId });
     return r;
   };
 
   try {
-    await bridge.ensurePage('https://steamcommunity.com/market/');
+    await bridge.ensurePage('https://steamcommunity.com/market/', { steamId });
   } catch {
     /* 切页失败也继续试：兜底通道仍可能成功 */
   }
@@ -733,7 +735,7 @@ async function removeListing(steamId, listingId) {
     const body = await res.text().catch(() => '');
     logger.warn('下架返回 400，刷新市场页后重试', { listingId: id, body: String(body || '').slice(0, 200) });
     try {
-      await bridge.refresh('https://steamcommunity.com/market/');
+      await bridge.refresh('https://steamcommunity.com/market/', { steamId });
       res = await post();
     } catch {
       /* 重试失败就走下面的错误处理 */

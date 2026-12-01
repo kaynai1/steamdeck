@@ -1,5 +1,7 @@
 'use strict';
 
+const client = require('./net/client');
+
 /**
  * 挂机掉落游戏资讯与 Steam 游戏特惠/价格查询模块
  *
@@ -147,9 +149,10 @@ async function fetchRetry(url, timeoutMs = 12000, retries = 2) {
   let lastErr = null;
   for (let i = 0; i <= retries; i++) {
     try {
-      return await fetch(url, {
+      return await client.publicFetch(url, {
+        label: 'store.details',
+        timeoutMs,
         headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (e) {
       lastErr = e;
@@ -210,17 +213,19 @@ async function fetchHistoryLow(appId) {
   if (hit && Date.now() - hit.at < 30 * 60 * 1000) return hit.data;
   let data = null;
   try {
-    const listRes = await fetch(`https://www.cheapshark.com/api/1.0/deals?steamAppID=${appId}&sortBy=Price`, {
+    const listRes = await client.publicFetch(`https://www.cheapshark.com/api/1.0/deals?steamAppID=${appId}&sortBy=Price`, {
+      label: 'store.cheapshark',
+      timeoutMs: 10000,
       headers: { 'User-Agent': CS_UA, Accept: 'application/json' },
-      signal: AbortSignal.timeout(10000),
     });
     const list = await listRes.json();
     if (Array.isArray(list) && list.length) {
       const d0 = list[0];
       data = { currentLowestUsd: Number(d0.salePrice) || null, store: `store ${d0.storeID}` };
-      const detRes = await fetch(`https://www.cheapshark.com/api/1.0/deals?id=${d0.dealID}`, {
+      const detRes = await client.publicFetch(`https://www.cheapshark.com/api/1.0/deals?id=${d0.dealID}`, {
+        label: 'store.cheapshark',
+        timeoutMs: 10000,
         headers: { 'User-Agent': CS_UA, Accept: 'application/json' },
-        signal: AbortSignal.timeout(10000),
       });
       const det = await detRes.json();
       const ever = det && det.cheapestPrice;

@@ -14,6 +14,7 @@
 const store = require('./store');
 const logger = require('./logger');
 const itad = require('./itad');
+const client = require('./net/client');
 
 const TTL = 20 * 60 * 1000;
 const LOW_TTL = 12 * 60 * 60 * 1000;
@@ -50,9 +51,10 @@ function endsText(ts) {
 }
 
 async function getJson(url, headers) {
-  const res = await fetch(url, {
+  const res = await client.publicFetch(url, {
+    label: 'deals.fetch',
+    timeoutMs: 15000,
     headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json', ...(headers || {}) },
-    signal: AbortSignal.timeout(15000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();

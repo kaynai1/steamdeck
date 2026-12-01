@@ -10,10 +10,13 @@ const store = require('./store');
  * 主进程永远不调用登录接口，也不读取密码输入框。
  *
  * ★ 分区（partition）一致性是本模块最容易出错的地方 ★
- * 登录窗口运行在 persist:steam 分区，Cookie 只会写进这个分区。
+ * 每个账号有独立分区 persist:steam:<steamid>，登录窗口、桥接窗口、
+ * net.fetch 都必须使用同一个账号的分区，否则会"拿 A 的 Cookie 读 B 的库存"。
  * 读取时如果误用 defaultSession，读到的永远是空对象，
  * 表现为"明明登录成功了，却提示未获取到会话"。
- * 所以这里所有读写都必须经过 LOGIN_PARTITION。
+ *
+ * 旧版单分区 persist:steam 仍然保留：它是「当前账号」的兼容分区，
+ * 启动时会幂等地把里面的 Cookie 复制到对应账号分区里。
  */
 
 const LOGIN_PARTITION = 'persist:steam';
@@ -23,10 +26,72 @@ const LOGIN_URL = 'https://steamcommunity.com/login/home/?goto=market';
 let loginWin = null;
 let pendingResolve = null;
 let pollTimer = null;
+let loginHintId = '';
+let loginOldSecure = '';
 
-/** 取登录分区（不存在则由 Electron 自动创建） */
-function ses() {
-  return electronSession.fromPartition(LOGIN_PARTITION);
+/** 分区名：有 steamId 用独立分区，没有则用旧的单分区 */
+function partitionFor(steamId) {
+  const id = steamId ? String(steamId) : '';
+  return id ? `${LOGIN_PARTITION}:${id}` : LOGIN_PARTITION;
+}
+
+/** 已创建过的分区（用于统一应用代理） */
+const knownSessions = new Map();
+
+/** 取某个账号的分区（不存在则由 Electron 自动创建） */
+function ses(steamId) {
+  const partition = partitionFor(steamId);
+  let s = knownSessions.get(partition);
+  if (!s) {
+    s = electronSession.fromPartition(partition);
+    s.__proxyMode = null;
+    knownSessions.set(partition, s);
+  }
+  return s;
+}
+
+/**
+ * 给分区应用当前代理设置（幂等：模式没变就不重复调用）。
+ * 新分区是懒创建的，所以每次真正发请求前都要过一遍这里。
+ */
+async function ensureProxy(s) {
+  const rule = String(store.getSettings().loginProxy || '').trim();
+  const mode = rule ? `fixed:${rule}` : 'system';
+  if (s.__proxyMode === mode) return;
+  try {
+    if (rule) {
+      await s.setProxy({ mode: 'fixed_servers', proxyRules: rule });
+    } else {
+      await s.setProxy({ mode: 'system' });
+    }
+    s.__proxyMode = mode;
+  } catch {
+    /* 代理设置失败不阻塞请求，按系统代理继续 */
+  }
+}
+
+/** 按账号准备好分区（注册 + 代理），供桥接和 net.fetch 使用 */
+async function preparePartition(steamId) {
+  const s = ses(steamId);
+  await ensureProxy(s);
+  return s;
+}
+
+/** 当前账号：优先 settings.currentSteamId，其次旧分区里能解析出的账号 */
+async function currentSteamId() {
+  const cur = String(store.getSettings().currentSteamId || '');
+  if (cur) return cur;
+  try {
+    const legacy = await readCookies();
+    const id = parseSteamIdFromCookie(legacy.steamLoginSecure);
+    if (id) {
+      store.setSettings({ currentSteamId: id });
+      return id;
+    }
+  } catch {
+    /* ignore */
+  }
+  return '';
 }
 
 /**
@@ -63,8 +128,8 @@ const UA =
  *
  * 结论：拼 Cookie 头必须按域隔离。所有社区接口只用社区域 Cookie。
  */
-async function readCookies() {
-  const s = ses();
+async function readCookies(steamId) {
+  const s = ses(steamId);
   const map = {};
   try {
     const cookies = await s.cookies.get({ domain: 'steamcommunity.com' });
@@ -76,8 +141,8 @@ async function readCookies() {
 }
 
 /** 商店域 Cookie 单独取，不要和社区域混用 */
-async function readStoreCookies() {
-  const s = ses();
+async function readStoreCookies(steamId) {
+  const s = ses(steamId);
   const map = {};
   try {
     // 用父域 steampowered.com 才能匹配到 .steampowered.com 上的 Cookie，
@@ -97,8 +162,9 @@ async function readStoreCookies() {
  * 天然不会出现"拿 A 域凭证去请求 B 域"的问题，也能自动处理 cookie 过期。
  * 只有在极老的 Electron 上才回落到手动拼社区域 Cookie。
  */
-async function authFetch(url, init = {}) {
-  const s = ses();
+async function authFetch(url, init = {}, steamId) {
+  const id = steamId ? String(steamId) : await currentSteamId();
+  const s = await preparePartition(id);
   const headers = {
     'User-Agent': UA,
     'Accept-Language': 'zh-CN,zh;q=0.9',
@@ -110,7 +176,7 @@ async function authFetch(url, init = {}) {
   }
 
   // 回落路径：只带社区域 Cookie
-  const cookies = await readCookies();
+  const cookies = await readCookies(id);
   const cookieHeader = Object.entries(cookies)
     .map(([k, v]) => `${k}=${v}`)
     .join('; ');
@@ -123,8 +189,11 @@ async function authFetch(url, init = {}) {
 /** 只要拿到 steamLoginSecure 就算登录成功 */
 async function tryFinish(reason) {
   if (!pendingResolve) return;
-  const cookies = await readCookies();
+  const cookies = await readCookies(loginHintId);
   if (!cookies.steamLoginSecure) return; // 还没登录成功，继续等
+  // 登录窗口打开时就有旧会话：只有 Cookie 真的换了值才算这次登录成功。
+  // 用户中途关窗时旧值原样保留，不会因为"预清理"把现有会话弄坏。
+  if (loginOldSecure && cookies.steamLoginSecure === loginOldSecure) return;
 
   const resolver = pendingResolve;
   pendingResolve = null;
@@ -132,6 +201,17 @@ async function tryFinish(reason) {
 
   const steamId = parseSteamIdFromCookie(cookies.steamLoginSecure);
   try {
+    // 登录发生在旧单分区（没带 steamId）时，把 Cookie 复制到这个账号自己的分区，
+    // 之后的库存 / 挂单 / 体检才能按账号隔离。
+    if (steamId) {
+      store.setSettings({ currentSteamId: steamId });
+      if (partitionFor(loginHintId) !== partitionFor(steamId)) {
+        await applyCookies(cookies, steamId);
+      }
+      // 旧单分区保留一份「当前账号」的镜像：不带 steamId 的历史调用
+      // （图片/公告/愿望单等公开或只读通道）仍然能拿到有效会话。
+      if (loginHintId) await applyCookies(cookies).catch(() => 0);
+    }
     store.saveSecret(`cookies:${steamId || 'unknown'}`, JSON.stringify(cookies));
   } catch (err) {
     resolver({
@@ -226,10 +306,12 @@ function loginErrorPageHtml(errorCode, errorDescription, extraNote = '') {
 async function applyProxy() {
   const rule = String(store.getSettings().loginProxy || '').trim();
   try {
-    if (rule) {
-      await ses().setProxy({ mode: 'fixed_servers', proxyRules: rule });
-    } else {
-      await ses().setProxy({ mode: 'system' });
+    // 所有已创建的分区（含每个账号的分区）都要应用，否则多账号下
+    // 只有当前账号走代理、其它账号的请求仍然直连。
+    const all = new Set([ses(), ...knownSessions.values()]);
+    for (const s of all) {
+      s.__proxyMode = null; // 强制重新应用
+      await ensureProxy(s);
     }
     return { ok: true, proxy: rule || '(跟随系统代理)' };
   } catch (e) {
@@ -243,21 +325,17 @@ async function openLogin(steamIdHint) {
     return { ok: false, reason: 'already-open', message: '登录窗口已经打开了，请在其中完成登录。' };
   }
 
-  // 顺手把上次的登录态清掉，避免"这次没登成功却误判为已登录"
+  // 记录旧值用于判定"这次真的登录成功了吗"，但不再预先删除 Cookie：
+  // 旧版本在开窗前就把 steamLoginSecure 删了，用户中途关窗后原会话直接报废。
+  loginHintId = steamIdHint ? String(steamIdHint) : '';
+  loginOldSecure = '';
   try {
-    const old = await readCookies();
-    if (old.steamLoginSecure) {
-      const s = ses();
-      const list = await s.cookies.get({ domain: 'steamcommunity.com' });
-      await Promise.all(
-        list
-          .filter((c) => c.name === 'steamLoginSecure')
-          .map((c) => s.cookies.remove(`https://${c.domain}${c.path}`, c.name))
-      );
-    }
+    const old = await readCookies(loginHintId);
+    loginOldSecure = old.steamLoginSecure || '';
   } catch {
-    /* 清理失败不阻塞登录 */
+    /* 读不到就当作没有旧会话 */
   }
+  await preparePartition(loginHintId).catch(() => {});
 
   return new Promise((resolve) => {
     pendingResolve = resolve;
@@ -271,7 +349,7 @@ async function openLogin(steamIdHint) {
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
-        partition: LOGIN_PARTITION,
+        partition: partitionFor(loginHintId),
       },
     });
 
@@ -372,13 +450,16 @@ async function openLogin(steamIdHint) {
   });
 }
 
-/** 打开移动端/市场待处理确认窗口（同源 persist:steam 分区，可在电脑上直接点确认） */
+/** 打开移动端/市场待处理确认窗口（使用当前账号的分区，可在电脑上直接点确认） */
 let confWin = null;
-function openMobileConfWindow(parentWin) {
+async function openMobileConfWindow(parentWin) {
   if (confWin && !confWin.isDestroyed()) {
     confWin.focus();
     return confWin;
   }
+  const live = await getSession().catch(() => null);
+  const confSteamId = (live && live.steamId) || '';
+  await preparePartition(confSteamId).catch(() => {});
   confWin = new BrowserWindow({
     parent: parentWin || null,
     width: 520,
@@ -387,7 +468,7 @@ function openMobileConfWindow(parentWin) {
     autoHideMenuBar: false,
     backgroundColor: '#FFFFFF',
     webPreferences: {
-      partition: LOGIN_PARTITION,
+      partition: partitionFor(confSteamId),
       nodeIntegration: false,
       contextIsolation: true,
     },
@@ -503,7 +584,9 @@ async function autoGetApiKey() {
 
   try {
     const bridge = require('./steamBridge');
-    const res = await bridge.communityFetch('https://steamcommunity.com/dev/apikey');
+    const res = await bridge.communityFetch('https://steamcommunity.com/dev/apikey', {
+      steamId: sesData.steamId,
+    });
     const html = await res.text();
 
     const m = html.match(/Key:\s*([0-9A-F]{32})/i) || html.match(/<p>Key:\s*([0-9A-F]{32})<\/p>/i);
@@ -516,6 +599,7 @@ async function autoGetApiKey() {
     if (html.includes('registerkey') || !html.includes('Revoke My Steam Web API Key')) {
       const sessionId = sesData.cookies.sessionid || '';
       const regRes = await bridge.communityFetch('https://steamcommunity.com/dev/registerkey', {
+        steamId: sesData.steamId,
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -554,7 +638,7 @@ async function fetchGamesFromCommunity(steamId) {
     ];
     for (const u of urls) {
       try {
-        const res = await bridge.communityFetch(u);
+        const res = await bridge.communityFetch(u, { steamId });
         const html = await res.text();
         const m = html.match(/var\s+rgGames\s*=\s*(\[[\s\S]*?\]);\s*\n/);
         if (m) {
@@ -586,33 +670,58 @@ async function fetchGamesFromCommunity(steamId) {
  * 取会话。优先用内存/分区里的实时 Cookie，其次回落到加密存储。
  * 注意：不再依赖 defaultSession，否则永远拿不到登录窗口写入的 Cookie。
  */
+const restoredPartitions = new Set();
+
 async function getSession(steamId) {
+  const explicit = steamId ? String(steamId) : '';
+  const id = explicit || (await currentSteamId());
+
+  // 有明确账号：只读它自己的分区，绝不回落到「当前登录」的分区
+  if (id) {
+    const live = await readCookies(id);
+    if (live.steamLoginSecure) {
+      return {
+        steamId: parseSteamIdFromCookie(live.steamLoginSecure) || id,
+        cookies: live,
+        source: 'partition',
+      };
+    }
+    // 分区被清（升级 / Electron 清理）：用加密备份恢复到该账号分区
+    let saved = store.readSecret(`cookies:${id}`);
+    // 登录时若拿不到 steamid 会存到 unknown，兜底读一次
+    if (!saved) saved = store.readSecret('cookies:unknown');
+    if (saved) {
+      try {
+        const cookies = JSON.parse(saved);
+        if (cookies.steamLoginSecure) {
+          if (!restoredPartitions.has(id)) {
+            restoredPartitions.add(id);
+            await applyCookies(cookies, id).catch(() => 0);
+          }
+          return {
+            steamId: parseSteamIdFromCookie(cookies.steamLoginSecure) || id,
+            cookies,
+            source: 'stored',
+          };
+        }
+      } catch {
+        /* 备份损坏，按没有会话处理 */
+      }
+    }
+    // 明确指定了账号：没有就是没有，不能拿别人的会话顶替
+    if (explicit) return null;
+  }
+
+  // 没有当前账号 / 当前账号分区为空：沿用旧单分区行为
   const live = await readCookies();
   if (live.steamLoginSecure) {
     return {
-      steamId: parseSteamIdFromCookie(live.steamLoginSecure) || steamId,
+      steamId: parseSteamIdFromCookie(live.steamLoginSecure) || null,
       cookies: live,
       source: 'live',
     };
   }
-
-  if (!steamId) return null;
-  let saved = store.readSecret(`cookies:${steamId}`);
-  // 登录时若拿不到 steamid 会存到 unknown，兜底读一次
-  if (!saved) saved = store.readSecret('cookies:unknown');
-  if (!saved) return null;
-
-  try {
-    const cookies = JSON.parse(saved);
-    if (!cookies.steamLoginSecure) return null;
-    return {
-      steamId: parseSteamIdFromCookie(cookies.steamLoginSecure) || steamId,
-      cookies,
-      source: 'stored',
-    };
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 /**
@@ -620,8 +729,8 @@ async function getSession(steamId) {
  * 应用升级 / 分区被清理 / Electron 丢掉 session cookie 后，
  * 用加密存储里的备份恢复，避免"每次打开都要重新登录"。
  */
-async function applyCookies(cookieMap) {
-  const s = ses();
+async function applyCookies(cookieMap, steamId) {
+  const s = await preparePartition(steamId);
   let n = 0;
   for (const [name, value] of Object.entries(cookieMap || {})) {
     if (!name || value === null || value === undefined) continue;
@@ -647,18 +756,32 @@ async function applyCookies(cookieMap) {
  * 返回 { loggedIn, steamId, source }。
  */
 async function restoreSavedSession(steamIdHint) {
-  const live = await readCookies();
-  if (live.steamLoginSecure) {
-    return {
-      loggedIn: true,
-      source: 'live',
-      steamId: parseSteamIdFromCookie(live.steamLoginSecure) || steamIdHint || null,
-      cookieCount: Object.keys(live).length,
-    };
+  const settings = store.getSettings();
+  let migratedId = '';
+
+  // 1) 旧单分区迁移（幂等）：把 persist:steam 里的会话复制到对应账号分区，
+  //    之后所有请求都按账号隔离；旧分区保留，兼容尚未重新登录的场景。
+  try {
+    const legacy = await readCookies();
+    const legacyId = parseSteamIdFromCookie(legacy.steamLoginSecure);
+    if (legacyId && legacy.steamLoginSecure) {
+      migratedId = legacyId;
+      const target = await readCookies(legacyId);
+      if (!target.steamLoginSecure) await applyCookies(legacy, legacyId);
+      if (!settings.currentSteamId) {
+        store.setSettings({ currentSteamId: legacyId });
+        settings.currentSteamId = legacyId;
+      }
+    }
+  } catch {
+    /* 迁移失败不影响后面的备份恢复 */
   }
 
+  // 2) 收集所有可能恢复的账号：显式 hint > 当前账号 > 迁移账号 > 本机账号
   const ids = [];
   if (steamIdHint) ids.push(String(steamIdHint));
+  if (settings.currentSteamId) ids.push(String(settings.currentSteamId));
+  if (migratedId) ids.push(migratedId);
   try {
     const accounts = require('./steamAccounts');
     const scan = accounts.scanAccounts();
@@ -666,9 +789,24 @@ async function restoreSavedSession(steamIdHint) {
   } catch {
     /* ignore */
   }
-  ids.push('unknown');
+  const unique = [...new Set(ids.filter(Boolean))];
+  const preferred = steamIdHint ? String(steamIdHint) : String(settings.currentSteamId || migratedId || '');
 
-  for (const id of [...new Set(ids.filter(Boolean))]) {
+  // 3) 逐个账号：分区已有 Cookie 就直接用；否则从加密备份恢复到它自己的分区
+  for (const id of unique) {
+    const live = await readCookies(id);
+    if (live.steamLoginSecure) {
+      if (!preferred || id === preferred) {
+        return {
+          loggedIn: true,
+          source: 'live',
+          steamId: parseSteamIdFromCookie(live.steamLoginSecure) || id,
+          cookieCount: Object.keys(live).length,
+        };
+      }
+      continue;
+    }
+
     let raw = null;
     try {
       raw = store.readSecret(`cookies:${id}`);
@@ -684,18 +822,43 @@ async function restoreSavedSession(steamIdHint) {
     }
     if (!cookies || !cookies.steamLoginSecure) continue;
 
-    const n = await applyCookies(cookies);
+    const targetId = parseSteamIdFromCookie(cookies.steamLoginSecure) || id;
+    const n = await applyCookies(cookies, targetId);
     if (!n) continue;
 
-    const now = await readCookies();
-    if (now.steamLoginSecure) {
+    const now = await readCookies(targetId);
+    if (!now.steamLoginSecure) continue;
+
+    if (!store.getSettings().currentSteamId) {
+      store.setSettings({ currentSteamId: targetId });
+    }
+    if (!preferred || targetId === preferred || id === preferred) {
       return {
         loggedIn: true,
         source: 'restored',
-        steamId: parseSteamIdFromCookie(now.steamLoginSecure) || (id === 'unknown' ? null : id),
+        steamId: parseSteamIdFromCookie(now.steamLoginSecure) || targetId,
         cookieCount: Object.keys(now).length,
       };
     }
+  }
+
+  // 4) 没有任何已知账号时，最后尝试一次旧的 unknown 备份
+  try {
+    const raw = store.readSecret('cookies:unknown');
+    if (raw) {
+      const cookies = JSON.parse(raw);
+      const id = parseSteamIdFromCookie(cookies && cookies.steamLoginSecure);
+      if (id) {
+        await applyCookies(cookies, id);
+        const now = await readCookies(id);
+        if (now.steamLoginSecure) {
+          store.setSettings({ currentSteamId: id });
+          return { loggedIn: true, source: 'restored', steamId: id, cookieCount: Object.keys(now).length };
+        }
+      }
+    }
+  } catch {
+    /* ignore */
   }
 
   return { loggedIn: false, source: 'none', steamId: steamIdHint || null, cookieCount: 0 };
@@ -705,40 +868,52 @@ async function restoreSavedSession(steamIdHint) {
 async function listSessions() {
   const accounts = require('./steamAccounts');
   const scan = accounts.scanAccounts();
-  const live = await readCookies();
-  const liveId = parseSteamIdFromCookie(live.steamLoginSecure);
+  const current = String(store.getSettings().currentSteamId || '') || (await currentSteamId());
 
-  return scan.users.map((u) => {
+  const rows = [];
+  for (const u of scan.users) {
     let hasStored = false;
     try {
       hasStored = !!store.readSecret(`cookies:${u.steamId}`);
     } catch {
       hasStored = false;
     }
-    return {
+    const live = await readCookies(u.steamId);
+    rows.push({
       steamId: u.steamId,
       personaName: u.personaName,
       accountName: u.accountName,
-      online: u.steamId === liveId,
-      hasSession: hasStored || u.steamId === liveId,
-    };
-  });
+      online: !!current && String(u.steamId) === String(current),
+      hasSession: hasStored || !!live.steamLoginSecure,
+    });
+  }
+  return rows;
 }
 
 async function dropSession(steamId) {
-  try {
-    store.removeSecret(`cookies:${steamId}`);
-  } catch {
-    /* ignore */
+  const id = steamId ? String(steamId) : '';
+  if (id) {
+    try {
+      store.removeSecret(`cookies:${id}`);
+    } catch {
+      /* ignore */
+    }
+    restoredPartitions.delete(id);
   }
   try {
-    const s = ses();
+    const s = ses(id);
     const cookies = await s.cookies.get({ domain: 'steamcommunity.com' });
     await Promise.all(
       cookies.map((c) => s.cookies.remove(`https://${c.domain}${c.path}`, c.name))
     );
   } catch {
     /* 忽略清理失败 */
+  }
+  try {
+    const current = String(store.getSettings().currentSteamId || '');
+    if (id && current === id) store.setSettings({ currentSteamId: '' });
+  } catch {
+    /* ignore */
   }
   return { ok: true };
 }
@@ -757,5 +932,8 @@ module.exports = {
   readStoreCookies,
   authFetch,
   applyProxy,
+  partitionFor,
+  preparePartition,
+  currentSteamId,
   LOGIN_PARTITION,
 };

@@ -23,6 +23,7 @@
  */
 
 const { protocol, net } = require('electron');
+const client = require('./net/client');
 
 const SCHEME = 'sdimg';
 
@@ -270,13 +271,11 @@ async function fetchImageInner(candidates) {
     const cand = candidates[i];
     const url = typeof cand === 'string' ? cand : cand.url;
     const host = typeof cand === 'string' ? null : cand.host;
-    let timer = null;
 
     try {
-      const ctl = new AbortController();
-      timer = setTimeout(() => ctl.abort(), 9000);
-      const res = await fetch(url, {
-        signal: ctl.signal,
+      const res = await client.publicFetch(url, {
+        label: 'image.fetch',
+        timeoutMs: 9000,
         redirect: 'follow',
         headers: {
           // 关键：Steam CDN 部分节点校验来源
@@ -286,8 +285,6 @@ async function fetchImageInner(candidates) {
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
         },
       });
-      clearTimeout(timer);
-      timer = null;
 
       // 这个文件在本镜像上不存在：跳过同一文件的其余域名，直接换下一个文件
       if (res.status === 404 || res.status === 403) {
@@ -320,8 +317,6 @@ async function fetchImageInner(candidates) {
       return { buf, type, url };
     } catch (err) {
       lastErr = err;
-    } finally {
-      if (timer) clearTimeout(timer);
     }
   }
   throw lastErr || new Error('所有镜像均失败');
