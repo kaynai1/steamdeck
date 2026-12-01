@@ -298,6 +298,17 @@ body {
   gap: 16px;
 }
 
+/*
+ * 2.7.2：卡片统一加了 overflow:hidden（16px 圆角裁切），
+ * Flex 子项的自动最小高度随之变成 0 —— 页面内容超过一屏时，
+ * .pg 会把卡片压扁，卡片内容被裁掉、后面的卡片看起来"叠"了上来。
+ * 页面只应该整体滚动，卡片必须保持内容高度。
+ */
+.pg > .card,
+.pg > .two {
+  flex: 0 0 auto;
+}
+
 .ph {
   gap: 12px;
   align-items: flex-end;

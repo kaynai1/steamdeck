@@ -139,6 +139,7 @@ steamdesk/
 │   ├── seller.js           构建上架计划 / 执行队列 / 下架
 │   ├── scheduler.js        后台任务统一调度（去重 + 并发上限 + 统计）
 │   ├── ipcSchema.js        IPC 参数边界与高风险通道 schema
+│   ├── imageProxy.js       图片代理（sdimg:// 本地协议，外部封面按域名白名单代抓）
 │   ├── net/                统一出站客户端、限速、熔断、备用接口、指标
 │   ├── steamBridge.js      隐藏会话窗口（按账号 + 读/写通道）
 │   └── license.js          授权层（自用全放行，预留收费版）
@@ -258,6 +259,7 @@ npm start
 - `test/ipc-schema-test.js`：外链协议、参数边界、原型污染与上架计划；
 - `test/migration-backup-test.js`：分区迁移前整目录快照与跳过目录；
 - `test/updater-download-test.js`：镜像拼接、分段计划、选源优先级、SHA256SUMS 资产名；
+- `test/image-proxy-test.js`：外部封面走 `sdimg://ext` 的域名白名单与协议限制；
 - `test/partition-test.js`：每账号分区隔离；
 - `test/bridge-smoke.js`：桥接超时、重建、A/B 账号与读写通道隔离；
 - `test/net-client-test.js`：错误归类、重试、指标、429 处罚；

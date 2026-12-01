@@ -1246,6 +1246,20 @@ function fmtDlBytes(n) {
   return `${v}B`;
 }
 
+/**
+ * 图片地址统一入口。
+ * CSP 里 img-src 只放行 'self' / data: / sdimg:，外部 CDN 直链会被整片拦掉。
+ * 本地 sdimg:/data:/blob: 原样返回；https 交给主进程的 sdimg://ext 代抓
+ * （主进程按域名白名单限制，免费领取 / 每日促销的封面都走这里）。
+ */
+function imgSrc(url) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  if (/^(sdimg:|data:|blob:)/i.test(raw)) return raw;
+  if (/^https:\/\//i.test(raw)) return 'sdimg://ext/' + encodeURIComponent(raw);
+  return '';
+}
+
 /** 下载速度（字节/秒）→ 人话 */
 function fmtDlSpeed(bps) {
   const v = Number(bps) || 0;
@@ -3735,7 +3749,7 @@ function openItemDetail(row) {
   const buffCard = $('#idtBuffCard');
   if (buffCard) buffCard.style.display = row.readonly ? 'none' : '';
   $('#idtIcon').innerHTML = row.iconUrl
-    ? `<img src="${esc(row.iconUrl)}" alt="" />`
+    ? `<img src="${esc(imgSrc(row.iconUrl))}" alt="" />`
     : esc(initial(row.name));
   $('#idtPrice').textContent = row.lowestPrice > 0 ? money(row.lowestPrice) : '—';
   $('#idtPriceSub').textContent = row.volume
@@ -4014,16 +4028,21 @@ function wavePath(xs, ys, tension = 0.18) {
     x: xs[Math.max(0, Math.min(n - 1, i))],
     y: ys[Math.max(0, Math.min(n - 1, i))],
   });
+  // 控制点夹在本段两个真实点之间：曲线仍然平滑，但不会冲出区间，
+  // 避免稀疏数据（7 天只有几个点）被插值"伪造"出数据里没有的凸起 / 下探。
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   let d = `M${xs[0].toFixed(1)} ${ys[0].toFixed(1)}`;
   for (let i = 0; i < n - 1; i++) {
     const p0 = at(i - 1);
     const p1 = at(i);
     const p2 = at(i + 1);
     const p3 = at(i + 2);
-    const c1x = p1.x + (p2.x - p0.x) * tension;
-    const c1y = p1.y + (p2.y - p0.y) * tension;
-    const c2x = p2.x - (p3.x - p1.x) * tension;
-    const c2y = p2.y - (p3.y - p1.y) * tension;
+    const loY = Math.min(p1.y, p2.y);
+    const hiY = Math.max(p1.y, p2.y);
+    const c1x = clamp(p1.x + (p2.x - p0.x) * tension, p1.x, p2.x);
+    const c1y = clamp(p1.y + (p2.y - p0.y) * tension, loY, hiY);
+    const c2x = clamp(p2.x - (p3.x - p1.x) * tension, p1.x, p2.x);
+    const c2y = clamp(p2.y - (p3.y - p1.y) * tension, loY, hiY);
     d += ` C${c1x.toFixed(1)} ${c1y.toFixed(1)} ${c2x.toFixed(1)} ${c2y.toFixed(1)} ${p2.x.toFixed(
       1
     )} ${p2.y.toFixed(1)}`;
@@ -5113,7 +5132,7 @@ function iconHtml(iconUrl, name, cls) {
   const letter = esc(initial(name));
   if (!iconUrl) return `<div class="${cls}">${letter}</div>`;
   return `<span class="${cls}" style="position:relative;overflow:hidden;padding:0">
-      <img src="${esc(iconUrl)}" alt="" loading="lazy" decoding="async"
+      <img src="${esc(imgSrc(iconUrl))}" alt="" loading="lazy" decoding="async"
            style="width:100%;height:100%;object-fit:contain"
            onload="this.parentElement.classList.add('hasimg')" onerror="this.remove()" />
       <b class="cvfb">${letter}</b>
@@ -7406,7 +7425,7 @@ function renderForeignLib() {
           .toUpperCase() || '?';
       return `<div class="gcard portrait" title="${esc(g.title)}">
       <div class="cov">
-        ${g.image ? `<img src="${esc(g.image)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />` : ''}
+        ${g.image ? `<img src="${esc(imgSrc(g.image))}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />` : ''}
         <span class="covfb">${esc(fb)}</span>
         <span class="plat">${src === 'epic' ? 'Epic' : 'GOG'}</span>
       </div>
@@ -7605,7 +7624,7 @@ function renderPlatLib(platform) {
         const fb = String(g.title || '?').replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g, '').slice(0, 2).toUpperCase() || '?';
         return `<div class="gcard portrait" title="${esc(g.title)}">
         <div class="cov">
-          ${g.image ? `<img src="${esc(g.image)}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />` : ''}
+          ${g.image ? `<img src="${esc(imgSrc(g.image))}" alt="" loading="lazy" decoding="async" onerror="this.remove()" />` : ''}
           <span class="covfb">${esc(fb)}</span>
           <span class="plat">Ubisoft</span>
         </div>
@@ -8830,7 +8849,7 @@ function renderRecent() {
   }
   box.innerHTML = rows.map((r) => `<div class="trow">
     <div class="cv" style="position:relative;overflow:hidden;padding:0">
-      ${r.iconUrl ? `<img src="${esc(r.iconUrl)}" alt="" style="width:100%;height:100%;object-fit:contain"
+      ${r.iconUrl ? `<img src="${esc(imgSrc(r.iconUrl))}" alt="" style="width:100%;height:100%;object-fit:contain"
         onload="this.parentElement.classList.add('hasimg')" onerror="this.remove()">
         <b class="cvfb">${esc(initial(r.name))}</b>` : `<b class="cvfb">${esc(initial(r.name))}</b>`}
     </div>
@@ -10041,7 +10060,7 @@ async function doStoreSearch(term) {
   const d = r.data;
   const hasDiscount = d.discountPercent > 0;
   resBox.innerHTML = `<div class="store-price-card">
-    <img class="store-price-img" src="${esc(d.headerImage)}" alt="" onerror="this.style.display='none'">
+    ${d.headerImage ? `<img class="store-price-img" src="${esc(imgSrc(d.headerImage))}" alt="" onerror="this.style.display='none'">` : ''}
     <div class="store-price-info">
       <div class="title">
         <span>${esc(d.name)}</span>
@@ -10241,7 +10260,8 @@ function dealCardHtml(d) {
     <div class="fg-cover">
       <span class="fg-plat ${cls}">${plat}</span>
       <span class="fg-disc">-${Number(d.discount) || 0}%</span>
-      ${d.image ? `<img src="${esc(d.image)}" loading="lazy" alt="" />` : `<span class="fg-ph">${esc(String(d.name || '?').slice(0, 1))}</span>`}
+      <span class="fg-ph">${esc(String(d.name || '?').slice(0, 1).toUpperCase())}</span>
+      ${d.image ? `<img src="${esc(imgSrc(d.image))}" loading="lazy" alt="" onerror="this.remove()" />` : ''}
     </div>
     <div class="fg-body">
       <div class="fg-title">${esc(d.name || '')}</div>
@@ -10727,7 +10747,7 @@ function freeCard(it) {
   const titleText = String(it.title || '未知').replace(/^《(.+)》$/, '$1');
   const letter = esc(String(titleText || '?').slice(0, 1).toUpperCase());
   const cover = it.image
-    ? `<img src="${esc(it.image)}" alt="" loading="lazy" onerror="this.remove()" />`
+    ? `<img src="${esc(imgSrc(it.image))}" alt="" loading="lazy" onerror="this.remove()" />`
     : '';
   // Epic 带 offerId/namespace；Steam 免费包走商店入库接口；GOG 走站内赠送接口。
   const canClaim = it.platform === 'epic' && it.offerId && it.namespace;

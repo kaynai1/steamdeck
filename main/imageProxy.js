@@ -58,6 +58,32 @@ const APP_HOSTS = [
 ];
 
 /**
+ * 外部图片（免费活动 / 每日促销封面）：只允许这些域名，避免把代理变成任意 URL 抓取器。
+ * 数据来源：Epic 官方促销接口（cdn*.epicgames.com / *.unrealengine.com）、
+ * GamerPower（gamerpower.com）、CheapShark（steamstatic / epicgames）、GOG（gog-statics.com）。
+ */
+const EXT_HOST_SUFFIXES = [
+  'steamstatic.com',
+  'steamcommunity.com',
+  'steampowered.com',
+  'akamaihd.net',
+  'epicgames.com',
+  'unrealengine.com',
+  'gog.com',
+  'gog-statics.com',
+  'gamerpower.com',
+  'cheapshark.com',
+  'humblebundle.com',
+  'fanatical.com',
+  'hb.imgix.net',
+];
+
+function extHostAllowed(host) {
+  const h = String(host || '').toLowerCase();
+  return EXT_HOST_SUFFIXES.some((s) => h === s || h.endsWith('.' + s));
+}
+
+/**
  * "哪个域名上次成功了"的记忆。
  * 命中过 200 的域名会被提到最前，冷启动时不用再把死域名试一遍。
  * 全内存，不落盘 —— 用户的网络环境会变，不该永久固化。
@@ -104,6 +130,24 @@ function appUrl(appId, file = 'header.jpg') {
   const id = Number(appId) || 0;
   if (!id) return null;
   return `${SCHEME}://app/${id}/${file}`;
+}
+
+/**
+ * 外部图片的本地地址：sdimg://ext/<encodeURIComponent(https 地址)>。
+ * 免费领取 / 每日促销的数据里带的是各平台 CDN 的完整地址，
+ * 渲染层直接引用会被 CSP 拦掉（img-src 只允许 sdimg: 与 data:），
+ * 所以统一交给主进程按域名白名单代抓。
+ */
+function extUrl(url) {
+  const raw = String(url || '').trim();
+  if (!/^https:\/\//i.test(raw)) return null;
+  try {
+    const u = new URL(raw);
+    if (!extHostAllowed(u.hostname)) return null;
+  } catch {
+    return null;
+  }
+  return `${SCHEME}://ext/${encodeURIComponent(raw)}`;
 }
 
 /** 生成某个物品图标的全部候选远程地址 */
@@ -278,8 +322,8 @@ async function fetchImageInner(candidates) {
         timeoutMs: 9000,
         redirect: 'follow',
         headers: {
-          // 关键：Steam CDN 部分节点校验来源
-          referer: 'https://steamcommunity.com/',
+          // 关键：Steam CDN 部分节点校验来源；其它平台用自己的站点做 Referer
+          referer: cand.referer || 'https://steamcommunity.com/',
           accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
           'user-agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
@@ -310,6 +354,10 @@ async function fetchImageInner(candidates) {
       const buf = Buffer.from(await res.arrayBuffer());
       if (!buf.length) {
         lastErr = new Error(`${url} -> 空响应`);
+        continue;
+      }
+      if (buf.length > 12 * 1024 * 1024) {
+        lastErr = new Error(`${url} -> 图片过大`);
         continue;
       }
 
@@ -406,6 +454,24 @@ function installHandler() {
           }
           throw err;
         }
+      } else if (host === 'ext') {
+        let target = null;
+        try {
+          target = new URL(decodeURIComponent(u.pathname.replace(/^\//, '')));
+        } catch {
+          return new Response('bad image url', { status: 400 });
+        }
+        if (target.protocol !== 'https:' || !extHostAllowed(target.hostname)) {
+          return new Response('host not allowed', { status: 403 });
+        }
+        candidates = [
+          {
+            url: target.toString(),
+            host: target.hostname,
+            file: 'ext',
+            referer: target.origin + '/',
+          },
+        ];
       } else {
         return new Response('unknown host', { status: 404 });
       }
@@ -435,6 +501,7 @@ module.exports = {
   installHandler,
   ecoUrl,
   appUrl,
+  extUrl,
   ecoCandidates,
   appCandidates,
   clearCache: () => cache.clear(),
