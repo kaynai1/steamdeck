@@ -32,6 +32,62 @@ const DEFAULT_RETRIES = 1; // 首次之外的额外尝试次数
 const MAX_BACKOFF_MS = 4000;
 
 /**
+ * 公开接口的 Node 直连兜底（2.7.6）
+ *
+ * Chromium 网络栈偶尔会对能正常访问的商店接口报 net::ERR_CONNECTION_TIMED_OUT
+ * （实测 store.steampowered.com 的 featuredcategories 偶发，同一时刻 Node 直连正常）。
+ * 这里在 Chromium 传输层报错后再用 Node 的 fetch 直连一次，不读分区、不走代理。
+ *
+ * 只用于幂等 GET/HEAD + 不带账号分区的公开接口：
+ *   - 需要 Cookie 的请求直连没有登录态，失败会被误判成「登录已失效」；
+ *   - steamcommunity.com 在国内被 DNS 污染，Chromium 都不通时直连只会白等一个超时；
+ *   - 本机地址（单测、接口探测）不存在代理缓存失效问题。
+ */
+const DIRECT_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+const DIRECT_TIMEOUT_CAP_MS = 8000;
+
+function urlHostName(url) {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function directFallbackAllowed(url, method, opts) {
+  if (typeof fetch !== 'function') return false;
+  if (opts.nodeFallback === false) return false;
+  if (opts.steamId) return false;
+  if (method !== 'GET' && method !== 'HEAD') return false;
+  const host = urlHostName(url);
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1' || host === '[::1]') {
+    return false;
+  }
+  if (host === 'steamcommunity.com' || host.endsWith('.steamcommunity.com')) return false;
+  return true;
+}
+
+/** 用 Node fetch 绕过 Chromium 直连一次（不走分区、不走代理） */
+function nodeDirectFetch(url, init, timeoutMs) {
+  const headers = { ...(init.headers || {}) };
+  if (!Object.keys(headers).some((k) => k.toLowerCase() === 'user-agent')) {
+    headers['User-Agent'] = DIRECT_UA;
+  }
+  const ms = Math.min(
+    DIRECT_TIMEOUT_CAP_MS,
+    Math.max(1000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS)
+  );
+  return fetch(url, {
+    method: init.method,
+    headers,
+    redirect: init.redirect || 'follow',
+    signal: AbortSignal.timeout(ms),
+  });
+}
+
+/**
  * 账号分区；net.fetch 带上它才会用该账号的 Cookie 和登录代理。
  * opts.steamId 为空时使用旧单分区 persist:steam（当前账号）。
  */
@@ -273,10 +329,31 @@ function publicFetch(url, opts = {}) {
       signal: AbortSignal.timeout(timeoutMs),
     };
     if (opts.body !== undefined && opts.body !== null) init.body = opts.body;
-    return steamFetch(url, init, {
-      steamId: opts.steamId,
-      session: opts.session !== false,
-    });
+    try {
+      return await steamFetch(url, init, {
+        steamId: opts.steamId,
+        session: opts.session !== false,
+      });
+    } catch (err) {
+      // Chromium 传输层失败（超时 / 连接重置 / 代理缓存失效）时，公开 GET 再直连试一次
+      if (!directFallbackAllowed(url, method, opts)) throw err;
+      try {
+        const res = await nodeDirectFetch(url, init, timeoutMs);
+        debugLog({ traceId, label: opts.label || 'public.fetch', via: 'node-direct', status: res.status });
+        return res;
+      } catch (directErr) {
+        // 仍然抛 Chromium 的原始错误：它带代理端点等上下文，用户更容易定位；
+        // 直连失败原因只留给调试日志和排查属性。
+        debugLog({
+          traceId,
+          label: opts.label || 'public.fetch',
+          via: 'node-direct',
+          error: (directErr && directErr.message) || String(directErr),
+        });
+        if (err && typeof err === 'object') err.directError = directErr;
+        throw err;
+      }
+    }
   });
 }
 

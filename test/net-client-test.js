@@ -111,7 +111,7 @@ function labelStats(label) {
       throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
     };
     await assert.rejects(
-      () => client.publicFetch('https://example.test/c', { label: 'public.fail' }),
+      () => client.publicFetch('https://example.test/c', { label: 'public.fail', nodeFallback: false }),
       (err) => err.code === 'E_NET'
     );
     const s = labelStats('public.fail');
@@ -127,9 +127,114 @@ function labelStats(label) {
       throw t;
     };
     await assert.rejects(
-      () => client.publicFetch('https://example.test/d', { label: 'public.timeout' }),
+      () => client.publicFetch('https://example.test/d', { label: 'public.timeout', nodeFallback: false }),
       (err) => err.code === 'E_NET_TIMEOUT'
     );
+  });
+
+  await test('publicFetch: Chromium 失败时 Node 直连兜底成功', async () => {
+    fetchCalls.length = 0;
+    fetchImpl = async () => {
+      throw Object.assign(new Error('net::ERR_CONNECTION_TIMED_OUT'), { code: 'ERR_CONNECTION_TIMED_OUT' });
+    };
+    const origFetch = global.fetch;
+    let directCalls = 0;
+    global.fetch = async (url, init) => {
+      directCalls += 1;
+      assert.strictEqual(url, 'https://store.steampowered.com/api/featuredcategories');
+      assert.strictEqual(init.method, 'GET');
+      assert.ok(init.signal, '直连也应带超时 signal');
+      return new Response('{"ok":1}', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    try {
+      const res = await client.publicFetch(
+        'https://store.steampowered.com/api/featuredcategories',
+        { label: 'public.direct' }
+      );
+      assert.strictEqual(res.status, 200);
+      assert.strictEqual(await res.json().then((j) => j.ok), 1);
+      assert.strictEqual(directCalls, 1, '应直连一次');
+      assert.strictEqual(fetchCalls.length, 1, 'Chromium 只尝试一次，成功后不再重试');
+      assert.strictEqual(labelStats('public.direct').ok, 1);
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  await test('publicFetch: 直连也失败时保留 Chromium 原始错误', async () => {
+    fetchImpl = async () => {
+      throw Object.assign(new Error('net::ERR_CONNECTION_RESET'), { code: 'ERR_CONNECTION_RESET' });
+    };
+    const origFetch = global.fetch;
+    let directCalls = 0;
+    global.fetch = async () => {
+      directCalls += 1;
+      throw new Error('getaddrinfo ENOTFOUND store.steampowered.com');
+    };
+    try {
+      await assert.rejects(
+        () =>
+          client.publicFetch('https://store.steampowered.com/api/appdetails', {
+            label: 'public.directfail',
+            retries: 0,
+          }),
+        (err) =>
+          err.code === 'E_NET' &&
+          /ERR_CONNECTION_RESET/.test(err.message) &&
+          !/ENOTFOUND/.test(err.message)
+      );
+      assert.strictEqual(directCalls, 1, '直连应尝试一次');
+      assert.strictEqual(labelStats('public.directfail').lastCode, 'E_NET');
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
+
+  await test('publicFetch: 社区域名 / POST / 显式关闭 都不直连兜底', async () => {
+    fetchImpl = async () => {
+      throw Object.assign(new Error('net::ERR_CONNECTION_RESET'), { code: 'ERR_CONNECTION_RESET' });
+    };
+    const origFetch = global.fetch;
+    let directCalls = 0;
+    global.fetch = async () => {
+      directCalls += 1;
+      return new Response('x', { status: 200 });
+    };
+    try {
+      await assert.rejects(
+        () =>
+          client.publicFetch('https://steamcommunity.com/market/priceoverview/', {
+            label: 'public.communityfail',
+            retries: 0,
+          }),
+        (err) => err.code === 'E_NET'
+      );
+      await assert.rejects(
+        () =>
+          client.publicFetch('https://store.steampowered.com/checkout/addfreelicense', {
+            label: 'public.postfail',
+            method: 'POST',
+            body: 'a=1',
+            retries: 0,
+          }),
+        (err) => err.code === 'E_NET'
+      );
+      await assert.rejects(
+        () =>
+          client.publicFetch('https://store.steampowered.com/api/appdetails', {
+            label: 'public.offfail',
+            nodeFallback: false,
+            retries: 0,
+          }),
+        (err) => err.code === 'E_NET'
+      );
+      assert.strictEqual(directCalls, 0, '以上三种都不应直连');
+    } finally {
+      global.fetch = origFetch;
+    }
   });
 
   await test('communityGet: 透传参数并由桥接发出', async () => {

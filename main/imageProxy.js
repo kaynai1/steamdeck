@@ -508,6 +508,8 @@ async function chromiumImageFetch(url, opts = {}) {
       timeoutMs,
       redirect: 'follow',
       headers: { ...IMAGE_HEADERS, ...(opts.headers || {}) },
+      // 图片本来就先试 Node 直连，这里再兜底一次只会白等一个超时
+      nodeFallback: false,
     }),
     // net.fetch 在个别情况下不会及时响应 AbortSignal，再加一层硬超时
     new Promise((_, reject) => {

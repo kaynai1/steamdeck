@@ -263,6 +263,12 @@ Clash / v2rayN 退出后，Windows 的系统代理开关通常已经关掉，但
 - GOG 封面改用官方缩放图（`_product_card_v2_mobile_slider_639.webp`，2MB → 20–40KB），每日促销一页 40+ 张不再互相拖慢；
 - 图片抓取先走 Node 直连，失败再用 Chromium（需要代理时生效）；每个域名单独熔断，几张死链不会让整页图片一起空白；并发上限 6，单张最长 25 秒，不会永久占住队列。
 
+### 商店公开接口偶发超时
+
+Chromium 网络栈偶尔会把本机其实能访问的商店接口报成 `net::ERR_CONNECTION_TIMED_OUT`（同一时刻 Node 直连正常），表现是每日促销里「Steam 0 个」。
+
+从 2.7.6 起，公开 GET 接口（商店 `featuredcategories`、在线人数、免费领取、促销等）在 Chromium 传输层失败后，会用 Node 直连再试一次，单次最多 8 秒。需要登录态的请求、`steamcommunity.com` 和图片代理不做这个兜底，避免把网络问题误报成「登录已失效」或白等超时。
+
 ### 更新包下载
 
 - 检查更新走 `api.github.com`，匿名额度用尽时自动换直连出口、再回退 `releases.atom`；
@@ -298,7 +304,7 @@ npm start
 - `test/image-proxy-test.js`：外部封面走 `sdimg://ext` 的域名白名单与协议限制、GOG 缩放图优先、Steam 封面改写为国内 CDN / shared 镜像；
 - `test/partition-test.js`：每账号分区隔离；
 - `test/bridge-smoke.js`：桥接超时、重建、A/B 账号与读写通道隔离；
-- `test/net-client-test.js`：错误归类、重试、指标、429 处罚；
+- `test/net-client-test.js`：错误归类、重试、指标、429 处罚、Chromium 失败后的 Node 直连兜底；
 - `test/fault-injection.js`：5xx 重试、429、挂起、连接重置、熔断与浸泡。
 
 CI 在 `.github/workflows/ci.yml`，push 到 `main` 或开 PR 时在 `windows-latest` 上跑 `npm ci && npm test`。

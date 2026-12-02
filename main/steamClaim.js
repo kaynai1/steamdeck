@@ -59,6 +59,8 @@ async function storeGet(url) {
     retries: 1,
     timeoutMs: 25000,
     headers: { 'Accept-Language': 'zh-CN,zh;q=0.9', Accept: 'text/html' },
+    // 这个页面要靠分区里的登录态才能读到「添加到库」，直连没有 Cookie 会被误判成未登录
+    nodeFallback: false,
   });
 }
 
