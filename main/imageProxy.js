@@ -23,6 +23,8 @@
  */
 
 const { protocol, net } = require('electron');
+const http = require('http');
+const https = require('https');
 const client = require('./net/client');
 
 const SCHEME = 'sdimg';
@@ -37,22 +39,21 @@ const ECO_HOSTS = [
 /**
  * 游戏封面的候选域名。
  *
- * ★ 2026-11 实测结论（改这里之前请先重跑一次实测）★
- * 老版本把 cdn.cloudflare.steamstatic.com / cdn.akamai.steamstatic.com 排在前面，
- * 实测这两个域在本机**完全连不上**（curl 返回 000，连 TCP 都建不起来），
- * shared.*.steamstatic.com 同样不通 —— 包括 store API 返回的、带 hash 的权威 URL
- * 也是 000。于是每张封面都要先把 5 个死域名全试一遍才轮到能用的那个，
- * 表现就是"封面大面积空白 / 加载极慢"。
+ * ★ 2026-12 实测结论（改这里之前请先重跑一次实测）★
+ * 国内网络下 media.st.dl.eccdnx.com（Steam 中国 CDN）最快最稳：
+ *   https://media.st.dl.eccdnx.com/steam/apps/730/header.jpg            → 200 34KB 64ms
+ *   https://media.st.dl.eccdnx.com/steam/apps/1245620/library_600x900.jpg → 200 51KB 26ms
+ * 老域名 steamcdn-a.akamaihd.net 也可用；cdn.cloudflare / cdn.akamai 时通时不通。
  *
- * 实测可用的只有 steamcdn-a.akamaihd.net（老域名，但至今正常返回 200）：
- *   https://steamcdn-a.akamaihd.net/steam/apps/730/header.jpg            → 200 34KB
- *   https://steamcdn-a.akamaihd.net/steam/apps/1245620/library_600x900.jpg → 200 52KB
- * 所以把它排到第一位。其余保留为兜底：别的网络环境下它们可能是通的。
+ * 2025 年之后上架的游戏，封面放在带 hash 的 store_item_assets 目录，
+ * 只有 shared.*.steamstatic.com 上有（eccdnx 会 404），所以 shared 也保留在列表里。
+ * 某个域名连不上时逐个换下一个；全部失败再走 appdetails 的权威 URL。
  */
 const APP_HOSTS = [
+  'https://media.st.dl.eccdnx.com/steam/apps',
+  'https://steamcdn-a.akamaihd.net/steam/apps',
   'https://cdn.cloudflare.steamstatic.com/steam/apps',
   'https://cdn.akamai.steamstatic.com/steam/apps',
-  'https://steamcdn-a.akamaihd.net/steam/apps',
   'https://shared.cloudflare.steamstatic.com/store_item_assets/steam/apps',
   'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps',
 ];
@@ -185,9 +186,97 @@ function appCandidates(appId, file) {
   const hosts = hostsFor(APP_HOSTS);
   const out = [];
   for (const f of files) {
-    for (const h of hosts) out.push({ url: `${h}/${id}/${f}`, file: f, host: h });
+    for (const h of hosts) {
+      // 老 CDN 走 /steam/apps/<id>/<file>，shared 走 /store_item_assets/...。
+      // 两套目录的内容不完全一样（新游戏只有 shared 有），
+      // 所以 404 时只跳过同一套目录的其余域名，另一套还要试。
+      const shared = h.includes('store_item_assets');
+      out.push({ url: `${h}/${id}/${f}`, file: `${f}|${shared ? 's' : 'l'}`, host: h });
+    }
   }
   return out;
+}
+
+/* ----------------------------------------------------------------------------
+ * 外部图片（免费领取 / 每日促销）的镜像改写
+ *
+ * ★ GOG：原图是 2MB 级 PNG，实测单张要 20–30 秒 ★
+ * 每日促销一页 40+ 张 GOG 封面，4 并发下会把图片队列堵死，
+ * 排在后面的 Epic / Fanatical 封面全部超时 —— 表现就是"有的图不显示"。
+ * GOG 自己的图片服务支持按用途缩放，同一 hash 加后缀即可（2.18MB → 23KB / 0.5s）。
+ *
+ * ★ Steam：CheapShark / 促销接口给的是 shared.fastly.steamstatic.com ★
+ * 这个域名在国内实测直接 ECONNRESET。能拿到 AppID 时改走
+ * media.st.dl.eccdnx.com（裸文件名）或 shared.akamai.steamstatic.com（带 hash）。
+ * -------------------------------------------------------------------------- */
+
+function urlHost(url) {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+}
+
+/** 外部图片的候选地址（含 GOG 缩放、Steam 国内镜像），按优先级排好 */
+function extCandidates(target) {
+  const out = [];
+  const add = (url, file, referer) => {
+    const host = urlHost(url);
+    if (host) out.push({ url, host, file, referer });
+  };
+
+  // GOG 封面缩放：/<64位hash>.png|jpg → ..._product_card_v2_mobile_slider_639.webp
+  if (/(^|\.)gog(-statics)?\.com$/i.test(target.hostname)) {
+    const m = /^(\/[0-9a-f]{32,})\.(?:png|jpe?g)$/i.exec(target.pathname);
+    if (m) {
+      const base = target.origin + m[1];
+      add(`${base}_product_card_v2_mobile_slider_639.webp`, 'gog-webp', 'https://www.gog.com/');
+      add(`${base}_product_card_v2_mobile_slider_639.jpg`, 'gog-jpg', 'https://www.gog.com/');
+    }
+  }
+
+  // Steam 素材镜像
+  // 路径可能是 /steam/apps/<id>/<file>，也可能是
+  // /store_item_assets/steam/apps/<id>/<hash>/<file>（2025+ 新素材）。
+  const sm = /^(?:\/store_item_assets)?\/steam\/apps\/(\d+)\/(?:[0-9a-f]{20,}\/)?([^/?#]+)$/i.exec(
+    target.pathname
+  );
+  if (sm && /(^|\.)(steamstatic\.com|akamaihd\.net)$/i.test(target.hostname)) {
+    const id = sm[1];
+    const file = sm[2];
+    const hashed = /\/[0-9a-f]{20,}\//i.test(target.pathname);
+    const referer = 'https://store.steampowered.com/';
+
+    // ★ 关键 ★
+    // 带 hash 的新素材在 shared.akamai / shared.cloudflare / shared.fastly 上，
+    // 国内实测经常超时或 ECONNRESET；但同一个 AppID 的裸文件名
+    // （/steam/apps/<id>/capsule_231x87.jpg）在 Steam 中国 CDN 上一直可用。
+    // 所以先按「裸文件名 → header.jpg → capsule_231x87.jpg」降级，
+    // 拿不到再回头试带 hash 的 shared 地址。
+    const files = [file];
+    if (file !== 'header.jpg') files.push('header.jpg');
+    if (file !== 'capsule_231x87.jpg' && file !== 'header.jpg') files.push('capsule_231x87.jpg');
+    for (const f of files) {
+      add(`https://media.st.dl.eccdnx.com/steam/apps/${id}/${f}`, `cn:${f}`, referer);
+      add(`https://steamcdn-a.akamaihd.net/steam/apps/${id}/${f}`, `old:${f}`, referer);
+    }
+
+    if (hashed) {
+      const rest = target.pathname.replace(/^\/store_item_assets/, '');
+      add(`https://shared.akamai.steamstatic.com/store_item_assets${rest}`, `shared-a:${file}`, referer);
+      add(`https://shared.cloudflare.steamstatic.com/store_item_assets${rest}`, `shared-c:${file}`, referer);
+    }
+  }
+
+  add(target.toString(), 'ext', target.origin + '/');
+
+  const seen = new Set();
+  return out.filter((c) => {
+    if (seen.has(c.url)) return false;
+    seen.add(c.url);
+    return true;
+  });
 }
 
 /* ----------------------------------------------------------------------------
@@ -236,28 +325,16 @@ async function authorityHeaderUrl(appId) {
 async function fetchAuthorityImage(appId) {
   const url = await authorityHeaderUrl(appId);
   if (!url) return null;
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 12000);
+  const headers = { referer: 'https://store.steampowered.com/' };
   try {
-    const res = await net.fetch(url, {
-      signal: ctl.signal,
-      headers: {
-        referer: 'https://store.steampowered.com/',
-        accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
-        'user-agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
-      },
-    });
-    if (!res.ok) return null;
-    const type = res.headers.get('content-type') || 'image/jpeg';
-    if (!/^image\//i.test(type)) return null;
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (!buf.length) return null;
-    return { buf, type, url };
+    return await nodeImageFetch(url, { timeoutMs: 6000, headers });
+  } catch {
+    /* 直连失败再走 Chromium（可能必须用代理） */
+  }
+  try {
+    return await chromiumImageFetch(url, { timeoutMs: 8000, headers });
   } catch {
     return null;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -266,9 +343,10 @@ async function fetchAuthorityImage(appId) {
  * ★ 为什么必须有 ★
  * 游戏库一屏 15 张封面 + 库存 30 个图标会同时发起请求，
  * Steam CDN 对这种瞬时并发会直接 429/断连，表现为"部分图空白"。
- * 实测 15 张并发时有 3 张全军覆没。限制到 4 并发后全部成功。
+ * 实测 15 张并发时有 3 张全军覆没。限制并发后全部成功。
+ * 6 并发在修好 GOG 缩放后仍然稳定（单张 20–50KB），比 4 并发少等一轮。
  */
-const MAX_CONCURRENT = 4;
+const MAX_CONCURRENT = 6;
 let active = 0;
 const waiting = [];
 
@@ -292,17 +370,168 @@ function release() {
 /** 抓一张图：按候选顺序试，第一个 200 且像图片的就返回 */
 async function fetchImage(candidates) {
   await acquire();
+  let timer = null;
   try {
-    return await fetchImageInner(candidates);
+    // 最外层再兜一次底：任何候选都不允许无限期占着并发槽
+    return await Promise.race([
+      fetchImageInner(candidates),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('图片抓取总超时')), 25000);
+      }),
+    ]);
   } finally {
+    clearTimeout(timer);
     release();
   }
+}
+
+const IMAGE_HEADERS = {
+  accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
+  'user-agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+};
+
+const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
+
+/**
+ * 直接用 Node 的 https 抓图（跟随重定向）。
+ *
+ * ★ 为什么图片不再优先走 Chromium 的 net.fetch ★
+ * 这些公开 CDN（Steam / GOG / Epic）不需要登录态，但 Chromium 网络栈
+ * 在某些网络下会卡在系统代理或连接池上：同一个 shared.akamai 地址，
+ * Node 直连 200ms，Chromium 却 9 秒超时。图片一多，超时的请求会把
+ * 6 个并发槽全部占住，后面的封面就永远 pending。
+ * 所以先走 Node 直连（快、稳定），失败再用 Chromium（需要代理时兜底）。
+ */
+function nodeImageFetch(url, opts = {}) {
+  const timeoutMs = Number(opts.timeoutMs) || 5000;
+  const headers = { ...IMAGE_HEADERS, ...(opts.headers || {}) };
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hard);
+      fn(v);
+    };
+    // ★ 必须有独立的总超时 ★
+    // https.get 的 timeout 只覆盖 socket 空闲，**不覆盖 DNS 解析**。
+    // 某些网络下 DNS 会卡住，请求就永远不返回，并发槽被占死，
+    // 整页图片从此全部 pending。AbortSignal + 硬定时器一起兜底。
+    let currentReq = null;
+    const hard = setTimeout(() => {
+      try {
+        if (currentReq) currentReq.destroy();
+      } catch {
+        /* ignore */
+      }
+      done(reject, new Error(`${url} -> 请求超时`));
+    }, timeoutMs);
+
+    const go = (target, left) => {
+      let u;
+      try {
+        u = new URL(target);
+      } catch (e) {
+        return done(reject, e);
+      }
+      const mod = u.protocol === 'http:' ? http : https;
+      const req = mod.get(
+        u,
+        { headers, timeout: timeoutMs, signal: AbortSignal.timeout(timeoutMs) },
+        (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400 && res.headers.location && left > 0) {
+          res.resume();
+          let next;
+          try {
+            next = new URL(res.headers.location, u).toString();
+          } catch (e) {
+            return done(reject, e);
+          }
+          return go(next, left - 1);
+        }
+        if (status !== 200) {
+          res.resume();
+          const err = new Error(`${target} -> HTTP ${status}`);
+          err.status = status;
+          return done(reject, err);
+        }
+        const type = res.headers['content-type'] || 'image/jpeg';
+        if (!/^image\//i.test(type)) {
+          res.resume();
+          return done(reject, new Error(`${target} -> 非图片 (${type})`));
+        }
+        const chunks = [];
+        let size = 0;
+        res.on('data', (c) => {
+          size += c.length;
+          if (size > MAX_IMAGE_BYTES) {
+            req.destroy();
+            done(reject, new Error(`${target} -> 图片过大`));
+          } else {
+            chunks.push(c);
+          }
+        });
+        res.on('end', () => {
+          const buf = Buffer.concat(chunks);
+          if (!buf.length) return done(reject, new Error(`${target} -> 空响应`));
+          done(resolve, { buf, type, url: target });
+        });
+        res.on('error', (e) => done(reject, e));
+      });
+      currentReq = req;
+      req.on('timeout', () => {
+        req.destroy();
+        done(reject, new Error(`${target} -> 请求超时`));
+      });
+      req.on('error', (e) => done(reject, e));
+    };
+    go(url, 4);
+  });
+}
+
+/** 走 Chromium（会应用登录窗口代理），只在 Node 直连失败时兜底 */
+async function chromiumImageFetch(url, opts = {}) {
+  const timeoutMs = Number(opts.timeoutMs) || 6000;
+  let timer = null;
+  const res = await Promise.race([
+    client.publicFetch(url, {
+      label: 'image.fetch',
+      // 图片不需要重试：失败就换下一个镜像，重试只会把队列堵得更久。
+      retries: 0,
+      // ★ 熔断键必须按域名分开 ★
+      // 之前所有图片共用一个 'image.fetch' 熔断键：几张图在死域名上失败后，
+      // 熔断器会打开，接下来 30 秒内整页图片全部直接短路 ——
+      // 表现就是"有的图不显示 / 换个页面还是空白"。
+      circuitKey: 'image:' + (urlHost(url) || 'unknown'),
+      timeoutMs,
+      redirect: 'follow',
+      headers: { ...IMAGE_HEADERS, ...(opts.headers || {}) },
+    }),
+    // net.fetch 在个别情况下不会及时响应 AbortSignal，再加一层硬超时
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${url} -> 请求超时`)), timeoutMs + 500);
+    }),
+  ]).finally(() => clearTimeout(timer));
+  if (res.status !== 200) {
+    const err = new Error(`${url} -> HTTP ${res.status}`);
+    err.status = res.status;
+    throw err;
+  }
+  const type = res.headers.get('content-type') || 'image/jpeg';
+  if (!/^image\//i.test(type)) throw new Error(`${url} -> 非图片 (${type})`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!buf.length) throw new Error(`${url} -> 空响应`);
+  if (buf.length > MAX_IMAGE_BYTES) throw new Error(`${url} -> 图片过大`);
+  return { buf, type, url };
 }
 
 /**
  * 抓一张图。
  *
  * 候选是 { url, host } 列表，逐个尝试：
+ *   - 先走 Node 直连；失败再走 Chromium（代理兜底）
  *   - 拿到 200 且 content-type 是图片 → 记住这个 host，返回字节
  *   - 404 / 403 → 说明**这个文件在这套镜像上就是没有**，跳过同一文件的其余域名
  *     （镜像内容一致，换域名只会白等一轮超时）
@@ -315,56 +544,39 @@ async function fetchImageInner(candidates) {
     const cand = candidates[i];
     const url = typeof cand === 'string' ? cand : cand.url;
     const host = typeof cand === 'string' ? null : cand.host;
+    const headers = {
+      // 关键：Steam CDN 部分节点校验来源；其它平台用自己的站点做 Referer
+      referer: (cand && cand.referer) || 'https://steamcommunity.com/',
+    };
 
+    let got = null;
     try {
-      const res = await client.publicFetch(url, {
-        label: 'image.fetch',
-        timeoutMs: 9000,
-        redirect: 'follow',
-        headers: {
-          // 关键：Steam CDN 部分节点校验来源；其它平台用自己的站点做 Referer
-          referer: cand.referer || 'https://steamcommunity.com/',
-          accept: 'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
-          'user-agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
-        },
-      });
-
-      // 这个文件在本镜像上不存在：跳过同一文件的其余域名，直接换下一个文件
-      if (res.status === 404 || res.status === 403) {
-        lastErr = new Error(`${url} -> HTTP ${res.status}`);
-        const next = candidates[i + 1];
-        const sameFile = cand.file && next && next.file === cand.file;
-        if (sameFile) {
-          while (i + 1 < candidates.length && candidates[i + 1].file === cand.file) i++;
-        }
-        continue;
-      }
-
-      if (!res.ok) {
-        lastErr = new Error(`${url} -> HTTP ${res.status}`);
-        continue;
-      }
-
-      const type = res.headers.get('content-type') || 'image/jpeg';
-      if (!/^image\//i.test(type)) {
-        lastErr = new Error(`${url} -> 非图片 (${type})`);
-        continue;
-      }
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (!buf.length) {
-        lastErr = new Error(`${url} -> 空响应`);
-        continue;
-      }
-      if (buf.length > 12 * 1024 * 1024) {
-        lastErr = new Error(`${url} -> 图片过大`);
-        continue;
-      }
-
-      if (host) preferredHost = host;
-      return { buf, type, url };
+      got = await nodeImageFetch(url, { timeoutMs: 5000, headers });
     } catch (err) {
       lastErr = err;
+      // 文件不存在时不用再走 Chromium（同一份内容，换网络栈也不会变出来）
+      if (err.status !== 404 && err.status !== 403) {
+        try {
+          got = await chromiumImageFetch(url, { timeoutMs: 6000, headers });
+        } catch (err2) {
+          lastErr = err2;
+        }
+      }
+    }
+
+    if (got) {
+      if (host) preferredHost = host;
+      return got;
+    }
+
+    // 这个文件在本镜像上不存在：跳过同一文件的其余域名，直接换下一个文件
+    const status = lastErr && lastErr.status;
+    if (status === 404 || status === 403) {
+      const next = candidates[i + 1];
+      const sameFile = cand && cand.file && next && next.file === cand.file;
+      if (sameFile) {
+        while (i + 1 < candidates.length && candidates[i + 1].file === cand.file) i++;
+      }
     }
   }
   throw lastErr || new Error('所有镜像均失败');
@@ -464,14 +676,7 @@ function installHandler() {
         if (target.protocol !== 'https:' || !extHostAllowed(target.hostname)) {
           return new Response('host not allowed', { status: 403 });
         }
-        candidates = [
-          {
-            url: target.toString(),
-            host: target.hostname,
-            file: 'ext',
-            referer: target.origin + '/',
-          },
-        ];
+        candidates = extCandidates(target);
       } else {
         return new Response('unknown host', { status: 404 });
       }
@@ -504,5 +709,6 @@ module.exports = {
   extUrl,
   ecoCandidates,
   appCandidates,
+  extCandidates,
   clearCache: () => cache.clear(),
 };

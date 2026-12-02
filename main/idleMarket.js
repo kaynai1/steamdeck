@@ -21,7 +21,9 @@ const { getIdleDropGames } = require('./storeSearch');
 const hotIdle = require('./hotIdle');
 
 const TTL = 10 * 60 * 1000;
+const FAIL_TTL = 60 * 1000; // 失败只缓存 1 分钟：用户开代理后刷新应该马上重试
 const GAP_MS = 600;
+const REQ_TIMEOUT_MS = 6000;
 const cache = new Map(); // appId -> { at, data }
 
 function sleep(ms) {
@@ -72,8 +74,10 @@ async function searchCheapest(appId) {
       label: 'idle.marketSearch',
       limit: 'community',
       priority: 'background',
-      retries: 1,
-      timeoutMs: 12000,
+      // 社区域名在国内大多是直接超时。这里不重试、6 秒放弃：
+      // 一页十几个游戏，重试会让「正在读取行情…」停几十秒，不如尽快给出降级提示。
+      retries: 0,
+      timeoutMs: REQ_TIMEOUT_MS,
       headers: { Accept: 'application/json' },
     });
   } catch (e) {
@@ -100,7 +104,9 @@ async function searchCheapest(appId) {
 async function statsFor(game, force) {
   const appId = Number(game.appId);
   const hit = cache.get(appId);
-  if (!force && hit && Date.now() - hit.at < TTL) {
+  // 失败结果只保留 1 分钟：用户开上代理后点刷新，不该还看到 10 分钟前的错误
+  const ttl = hit && hit.data && hit.data.error ? FAIL_TTL : TTL;
+  if (!force && hit && Date.now() - hit.at < ttl) {
     return { ...hit.data, name: game.name, builtin: game.builtin, cached: true };
   }
 
@@ -151,13 +157,11 @@ async function statsFor(game, force) {
 async function all(opts = {}) {
   const list = games();
   const out = [];
-  let netFails = 0;
   for (let i = 0; i < list.length; i++) {
     const one = await statsFor(list[i], !!opts.force);
     out.push(one);
-    // 连续两个都连不上，后面的就不用再等超时了，直接标出来
-    netFails = one.error ? netFails + 1 : 0;
-    if (netFails >= 2) {
+    // 第一个就连不上，说明整个社区域名不可达；后面的不用再各等 6 秒
+    if (one.error) {
       for (const rest of list.slice(i + 1)) {
         out.push({
           appId: Number(rest.appId),
@@ -168,7 +172,7 @@ async function all(opts = {}) {
           lowestText: '',
           lowestName: '',
           cheapest: [],
-          error: '社区接口连不上，稍后点「刷新行情」再试',
+          error: '社区行情不可达',
         });
       }
       break;

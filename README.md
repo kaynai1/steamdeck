@@ -241,6 +241,28 @@ Clash / v2rayN 退出后，Windows 的系统代理开关通常已经关掉，但
 
 要恢复按设置走代理，到「设置 → 登录窗口代理」重新保存或点「重新加载」即可。
 
+### Steam 社区打不开（挂卡 / 市场行情）
+
+`steamcommunity.com` 在国内经常被 DNS 污染或直接超时，表现为：
+
+- 「Steam 挂卡」提示连不上社区徽章页；
+- 「查价与挂机」的最低在售价读不到，页面停在「正在读取 Steam 社区市场行情…」；
+- 社区市场相关的查价、挂单接口失败。
+
+从 2.7.5 起：
+
+- 查价与挂机遇到第一个社区请求失败就停止，不再逐个等超时；页面顶部显示一条统一说明，游戏列表和封面照常显示；
+- 挂卡读取失败时，会先自动探测本机代理（Clash / v2rayN / Watt Toolkit / Steamcommunity 302 的代理模式，端口 1242 与 26501 也在探测范围），找到可用代理就自动启用并重试一次；
+- 仍然失败时，按提示打开 **Watt Toolkit（Steam++）** 或 **Steamcommunity 302** 的「Steam 社区加速」，再点「读取进度 / 刷新行情」即可。这两个开源工具的做法都是在本机做 hosts 重定向或本地反代，软件不需要额外配置。
+
+### 封面不显示 / 加载很慢
+
+图片统一走 `sdimg://` 本地协议，由主进程代抓：
+
+- 游戏封面优先走 `media.st.dl.eccdnx.com`（Steam 中国 CDN），带 hash 的新素材先降级到同一 AppID 的裸文件名（`header.jpg` / `capsule_231x87.jpg`），再试 `shared.*.steamstatic.com`；
+- GOG 封面改用官方缩放图（`_product_card_v2_mobile_slider_639.webp`，2MB → 20–40KB），每日促销一页 40+ 张不再互相拖慢；
+- 图片抓取先走 Node 直连，失败再用 Chromium（需要代理时生效）；每个域名单独熔断，几张死链不会让整页图片一起空白；并发上限 6，单张最长 25 秒，不会永久占住队列。
+
 ### 更新包下载
 
 - 检查更新走 `api.github.com`，匿名额度用尽时自动换直连出口、再回退 `releases.atom`；
@@ -273,7 +295,7 @@ npm start
 - `test/ipc-schema-test.js`：外链协议、参数边界、原型污染与上架计划；
 - `test/migration-backup-test.js`：分区迁移前整目录快照与跳过目录；
 - `test/updater-download-test.js`：镜像拼接、分段计划、选源优先级、SHA256SUMS 资产名；
-- `test/image-proxy-test.js`：外部封面走 `sdimg://ext` 的域名白名单与协议限制；
+- `test/image-proxy-test.js`：外部封面走 `sdimg://ext` 的域名白名单与协议限制、GOG 缩放图优先、Steam 封面改写为国内 CDN / shared 镜像；
 - `test/partition-test.js`：每账号分区隔离；
 - `test/bridge-smoke.js`：桥接超时、重建、A/B 账号与读写通道隔离；
 - `test/net-client-test.js`：错误归类、重试、指标、429 处罚；

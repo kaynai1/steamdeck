@@ -79,6 +79,50 @@ test('本地图片地址保持原样', () => {
   assert.strictEqual(imageProxy.appUrl(0), null);
 });
 
+test('GOG 封面优先用缩放图（原图 2MB 会拖死队列）', () => {
+  const hash = 'a'.repeat(64);
+  const got = imageProxy.extCandidates(new URL(`https://images.gog-statics.com/${hash}.png`));
+  assert.ok(got.length >= 3);
+  assert.ok(/_product_card_v2_mobile_slider_639\.webp$/.test(got[0].url), got[0].url);
+  assert.ok(/_product_card_v2_mobile_slider_639\.jpg$/.test(got[1].url), got[1].url);
+  assert.strictEqual(got[got.length - 1].url, `https://images.gog-statics.com/${hash}.png`);
+  // 三个候选的 file 标记不同，404 时不会把后面的原图一起跳过
+  assert.strictEqual(new Set(got.map((c) => c.file)).size, 3);
+});
+
+test('Steam 外部封面改写为国内 CDN / shared 镜像', () => {
+  const plain = imageProxy.extCandidates(
+    new URL('https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/730/header.jpg')
+  );
+  assert.ok(plain[0].url.startsWith('https://media.st.dl.eccdnx.com/steam/apps/730/'), plain[0].url);
+  assert.ok(plain.some((c) => c.url.includes('steamcdn-a.akamaihd.net')));
+
+  const hashed = imageProxy.extCandidates(
+    new URL(
+      'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/4115450/' +
+        '40b2044606b59e0cdd9fb89738895fea8a22067c/header_schinese.jpg'
+    )
+  );
+  // 带 hash 的新素材先降级到 Steam 中国 CDN 的裸文件名
+  assert.ok(
+    hashed[0].url.startsWith('https://media.st.dl.eccdnx.com/steam/apps/4115450/header_schinese.jpg'),
+    hashed[0].url
+  );
+  // 裸文件也没有时再试带 hash 的 shared 地址
+  assert.ok(
+    hashed.some((c) =>
+      c.url.startsWith('https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/4115450/')
+    )
+  );
+  // 原地址保留为兜底
+  assert.ok(hashed.some((c) => c.host === 'shared.fastly.steamstatic.com'));
+});
+
+test('游戏封面候选把 Steam 中国 CDN 排在第一位', () => {
+  const got = imageProxy.appCandidates(730, 'header.jpg');
+  assert.ok(got[0].url.startsWith('https://media.st.dl.eccdnx.com/steam/apps/730/'), got[0].url);
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} passed`);
 process.exit(failed.length ? 1 : 0);

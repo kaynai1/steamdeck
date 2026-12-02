@@ -53,7 +53,12 @@ function parseBadgeRows(html) {
 function netErrMessage(e) {
   const raw = (e && e.message) || String(e || '网络错误');
   if (/ERR_CONNECTION|timed?out|fetch|network|reset/i.test(raw)) {
-    return '连不上 steamcommunity.com（Steam 社区徽章页）。国内网络通常直连不通：请开启 Clash / v2rayN 等代理后在「设置 → 登录窗口代理」点「检测代理」，或直接点「读取进度」重试（软件会自动探测本机代理）。';
+    return (
+      '连不上 steamcommunity.com（Steam 社区徽章页）。国内网络直连通常不通：' +
+      '请先打开 Watt Toolkit（Steam++）或 Steamcommunity 302 的「Steam 社区加速」，' +
+      '再点「读取进度」重试 —— 软件会自动探测它们的本地代理（Clash / v2rayN 也可以，' +
+      '在「设置 → 登录窗口代理」点「检测代理」）。'
+    );
   }
   return raw;
 }

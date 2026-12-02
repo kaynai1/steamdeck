@@ -27,6 +27,8 @@ const COMMON_PORTS = [
   8889, // 常见 http 备用
   8118, // Privoxy
   28080, // 部分工具
+  1242, // Steamcommunity 302「代理模式」默认端口（dogfight360）
+  26501, // Watt Toolkit / Steam++ 本地代理
 ];
 
 const PROBE_TIMEOUT_MS = 500;
@@ -44,22 +46,52 @@ function probeTcp(port) {
   });
 }
 
-/** 通过候选端口真实 CONNECT 一次 Steam 商店，验证代理可用 */
-function testConnect(port) {
+/** 通过候选端口真实 CONNECT 一次目标域名，验证代理可用 */
+function testConnect(port, host = 'store.steampowered.com') {
   return new Promise((resolve) => {
     const req = http.request({
       method: 'CONNECT',
       host: '127.0.0.1',
       port,
-      path: 'store.steampowered.com:443',
+      path: `${host}:443`,
       timeout: 2500,
-      headers: { Host: 'store.steampowered.com:443' },
+      headers: { Host: `${host}:443` },
       agent: false,
       createConnection: () => net.connect({ port, host: '127.0.0.1' }),
     });
     req.once('connect', (res) => {
       req.destroy();
       resolve(res.statusCode === 200);
+    });
+    req.once('timeout', () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.once('error', () => resolve(false));
+    req.end();
+  });
+}
+
+/**
+ * 有些社区加速工具（如 Steamcommunity 302 的代理模式）只做 HTTP 302 转发，
+ * 不支持 CONNECT。这里发一次普通 GET，只要能返回状态码就说明它确实是个代理。
+ */
+function testHttpProxy(port) {
+  return new Promise((resolve) => {
+    const req = http.request({
+      host: '127.0.0.1',
+      port,
+      method: 'GET',
+      path: 'http://steamcommunity.com/',
+      timeout: 3000,
+      headers: { Host: 'steamcommunity.com', 'User-Agent': 'Mozilla/5.0' },
+      agent: false,
+      createConnection: () => net.connect({ port, host: '127.0.0.1' }),
+    });
+    req.once('response', (res) => {
+      res.resume();
+      req.destroy();
+      resolve(Number(res.statusCode) > 0);
     });
     req.once('timeout', () => {
       req.destroy();
@@ -78,7 +110,10 @@ async function detectProxy() {
   const hits = (await Promise.all(COMMON_PORTS.map(probeTcp))).filter(Boolean);
   for (const port of hits) {
     // eslint-disable-next-line no-await-in-loop
-    const usable = await testConnect(port);
+    const usable =
+      (await testConnect(port, 'store.steampowered.com')) ||
+      (await testConnect(port, 'steamcommunity.com')) ||
+      (await testHttpProxy(port));
     if (usable) return { found: true, proxy: `127.0.0.1:${port}`, port };
   }
   return { found: false, probed: hits };

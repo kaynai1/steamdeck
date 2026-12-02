@@ -49,36 +49,36 @@ const POPULAR = [
 ];
 
 const CACHE_MS = 10 * 60 * 1000;
-let popularCache = { at: 0, rows: [] };
+const FAIL_CACHE_MS = 60 * 1000; // 全部/大部分失败时只缓存 1 分钟，方便重试
+const CCU_TIMEOUT_MS = 6000;
+let popularCache = { at: 0, rows: [], ttl: 0 };
 const ccuCache = new Map(); // appId -> { at, ccu }
 
-async function fetchJsonRetry(url, retries = 2, timeoutMs = 9000) {
-  let lastErr = null;
-  for (let i = 0; i <= retries; i++) {
-    try {
-      const r = await client.publicFetch(url, {
-        label: 'stats.ccu',
-        timeoutMs,
-        headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
-      });
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
-      return r.json();
-    } catch (e) {
-      lastErr = e;
-      if (i < retries) await new Promise((res) => setTimeout(res, 700 * (i + 1)));
-    }
-  }
-  throw lastErr || new Error('请求失败');
+/**
+ * 在线人数接口是公开的，但国内网络偶尔会连不上。
+ * 这里不做重试：29 个游戏是并发查的，每个都重试会把整页拖到几十秒，
+ * 用户看到的就是「读取中…」一直不动。单次 6 秒超时，失败的行直接标注。
+ */
+async function fetchJsonOnce(url, timeoutMs = CCU_TIMEOUT_MS) {
+  const r = await client.publicFetch(url, {
+    label: 'stats.ccu',
+    retries: 0,
+    timeoutMs,
+    headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+  });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
 }
 
-/** 单个游戏的当前在线人数（带缓存与重试） */
-async function ccuOf(appId) {
+/** 单个游戏的当前在线人数（带缓存） */
+async function ccuOf(appId, opts = {}) {
   const id = Number(appId);
   if (!id) throw new Error('AppID 不对');
   const hit = ccuCache.get(id);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.ccu;
-  const json = await fetchJsonRetry(
-    `https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlayers/v1/?appid=${id}`
+  const json = await fetchJsonOnce(
+    `https://api.steampowered.com/ISteamUserStats/GetNumberOfCurrentPlayers/v1/?appid=${id}`,
+    Number(opts.timeoutMs) || CCU_TIMEOUT_MS
   );
   const n = json && json.response && Number(json.response.player_count);
   if (!Number.isFinite(n)) throw new Error('接口返回异常');
@@ -88,17 +88,23 @@ async function ccuOf(appId) {
 
 /** 热门在线榜（并发查全部，失败行标注但不出局） */
 async function popular() {
-  if (popularCache.rows.length && Date.now() - popularCache.at < CACHE_MS) {
+  const ttl = popularCache.ttl || CACHE_MS;
+  if (popularCache.rows.length && Date.now() - popularCache.at < ttl) {
     return { at: popularCache.at, fromCache: true, rows: popularCache.rows };
   }
-  const results = await Promise.allSettled(POPULAR.map((g) => ccuOf(g.appId)));
+  const results = await Promise.allSettled(
+    POPULAR.map((g) => ccuOf(g.appId, { timeoutMs: CCU_TIMEOUT_MS }))
+  );
   const rows = POPULAR.map((g, i) => {
     const r = results[i];
     return r.status === 'fulfilled'
       ? { ok: true, ...g, ccu: r.value }
       : { ok: false, ...g, ccu: 0, error: (r.reason && r.reason.message) || '查询失败' };
   }).sort((a, b) => (b.ok ? b.ccu : -1) - (a.ok ? a.ccu : -1));
-  popularCache = { at: Date.now(), rows };
+  const okCount = rows.filter((r) => r.ok).length;
+  // 大部分失败说明是网络问题，不要把这批失败缓存 10 分钟
+  const cacheTtl = okCount >= Math.ceil(rows.length * 0.6) ? CACHE_MS : FAIL_CACHE_MS;
+  popularCache = { at: Date.now(), rows, ttl: cacheTtl };
   return { at: popularCache.at, fromCache: false, rows };
 }
 

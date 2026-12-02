@@ -325,6 +325,19 @@ async function call(promise, opts = {}) {
   }
 }
 
+/**
+ * 给 IPC 调用加一个渲染层兜底超时。
+ * 主进程里的请求已经各自带了超时，但万一某个 Promise 卡住，
+ * 页面就会永远停在「读取中…」。这里保证界面一定会给出结果或错误。
+ */
+function withTimeout(promise, ms, label) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label}超时，请检查网络或代理后重试`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 /* --------------------------------- 页面切换 -------------------------------- */
 
 function goto(page) {
@@ -364,7 +377,10 @@ async function loadCards(opts = {}) {
   const body = $('#cardsBody');
   if (!body) return;
   if (sub) sub.textContent = '读取中…';
-  const r = await call(SD.cards.progress(), { silent: true, noLog: true });
+  const r = await call(withTimeout(SD.cards.progress(), 35000, '挂卡进度读取'), {
+    silent: true,
+    noLog: true,
+  });
   if (!r.ok) {
     if (sub) sub.textContent = '读取失败';
     body.innerHTML = `<div class="empty"><b>读取挂卡进度失败</b>${esc(r.message || '')}</div>`;
@@ -434,7 +450,10 @@ async function loadStats(opts = {}) {
   const body = $('#statsBody');
   if (!body) return;
   if (sub) sub.textContent = '读取中…';
-  const r = await call(SD.stats.popular(), { silent: true, noLog: true });
+  const r = await call(withTimeout(SD.stats.popular(), 15000, '在线人数读取'), {
+    silent: true,
+    noLog: true,
+  });
   if (!r.ok) {
     if (sub) sub.textContent = '读取失败';
     body.innerHTML = `<div class="empty"><b>读取在线人数失败</b>${esc(r.message || '')}<br>在线人数接口是 api.steampowered.com，如果你的网络访问它不稳定，重试或稍后再试。</div>`;
@@ -9914,8 +9933,9 @@ function idleSpark(points) {
 }
 
 function idleCard(g, meta) {
+  // 每张卡都写一遍长错误只会刷屏；整页不可达时由列表顶部的横幅统一说明
   const errLine = g.error
-    ? `<div class="idle-game-foot" style="color:var(--red)">行情读取失败：${esc(g.error)}</div>`
+    ? `<div class="idle-game-foot" style="color:var(--muted)">社区行情不可达</div>`
     : '';
   const lowText = g.lowestText || '暂无在售';
   const cheap = Array.isArray(g.cheapest) && g.cheapest.length
@@ -10007,8 +10027,20 @@ function renderIdleCards() {
     const i = list.findIndex((g) => Number(g.appId) === playingAppId);
     if (i > 0) list.unshift(list.splice(i, 1)[0]);
   }
-  container.innerHTML = list.map((g) => idleCard(g, byId.get(Number(g.appId)))).join('') ||
-    '<div class="empty">没有符合条件的游戏</div>';
+  // 整页都读不到行情时给一条统一说明，而不是每张卡红字刷屏
+  const down = list.length > 0 && list.every((g) => g.error);
+  const banner = down
+    ? `<div style="grid-column:1/-1;padding:12px 14px;border-radius:10px;line-height:1.75;font-size:12.5px;
+        background:rgba(255,159,10,.12);border:.5px solid rgba(255,159,10,.35);color:var(--text)">
+        <b>Steam 社区市场连不上（steamcommunity.com）</b><br>
+        <span style="color:var(--muted)">国内直连通常不通。打开 <b>Watt Toolkit（Steam++）</b> 或 <b>Steamcommunity 302</b> 的
+        「Steam 社区加速」后，点右上角「刷新行情」；软件会自动探测它们的本地代理。
+        游戏列表和封面不受影响，只是最低在售价暂时读不到。</span>
+      </div>`
+    : '';
+  container.innerHTML =
+    banner + (list.map((g) => idleCard(g, byId.get(Number(g.appId)))).join('') ||
+      '<div class="empty">没有符合条件的游戏</div>');
 }
 
 async function loadIdleGames(force) {
@@ -10017,13 +10049,19 @@ async function loadIdleGames(force) {
   // 热门清单先就位（首次拉取约 20 秒，之后 12 小时缓存秒回），行情按新清单查询
   if (force || !idleRegistry) {
     container.innerHTML = '<div class="empty">正在拉取最新热门游戏（官方热销/新品榜，首次约 20 秒）…</div>';
-    const rr = await call(SD.store.idleGames(!!force), { silent: true, noLog: true });
+    const rr = await call(withTimeout(SD.store.idleGames(!!force), 35000, '热门游戏列表读取'), {
+      silent: true,
+      noLog: true,
+    });
     // 新接口返回 { at, games, source }，games 为空时走内置兜底
     const list = rr.ok && rr.data && Array.isArray(rr.data.games) ? rr.data.games : null;
     idleRegistry = list && list.length ? list : idleRegistry || [];
   }
   container.innerHTML = '<div class="empty">正在读取 Steam 社区市场行情…</div>';
-  const r = await call(SD.store.idleStats(!!force), { silent: true, noLog: true });
+  const r = await call(withTimeout(SD.store.idleStats(!!force), 25000, '社区行情读取'), {
+    silent: true,
+    noLog: true,
+  });
   if (!r.ok || !Array.isArray(r.data)) {
     container.innerHTML = `<div class="empty">读取失败：${esc((r && r.message) || '没有返回数据')}</div>`;
     return;
@@ -10035,8 +10073,13 @@ async function loadIdleGames(force) {
   idleHist = hr.ok && hr.data && typeof hr.data === 'object' ? hr.data : {};
   renderIdleCards();
   const at = r.data.reduce((a, g) => Math.max(a, Number(g.at) || 0), 0);
+  const allDown = r.data.length > 0 && r.data.every((g) => g.error);
   if ($('#idleUpdated')) {
-    $('#idleUpdated').textContent = at ? `行情 ${new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 更新` : '行情 —';
+    $('#idleUpdated').textContent = allDown
+      ? '社区行情不可达'
+      : at
+        ? `行情 ${new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })} 更新`
+        : '行情 —';
   }
 }
 
